@@ -154,6 +154,9 @@ export function WhatsAppPage() {
   const [contactsCollapsed, setContactsCollapsed] = useState(false);
   const [telegramRetry, setTelegramRetry] = useState(0);
   const [telegramStatusRetry, setTelegramStatusRetry] = useState(0);
+  /** Manual "Refresh" button state */
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState('');
   const [portalAccess, setPortalAccess] = useState<ClientPortalAccess | null>(null);
   const [portalAccessClientId, setPortalAccessClientId] = useState('');
   const [portalAccessLoading, setPortalAccessLoading] = useState(false);
@@ -185,12 +188,14 @@ export function WhatsAppPage() {
   const privateTemplates = templates.filter((t) => Boolean(t.user_id));
   const defaultTemplatesList = dbDefaultTemplates.length > 0 ? dbDefaultTemplates : builtInTemplates;
   const visibleTemplates = [...defaultTemplatesList, ...privateTemplates];
+  const activeClientPortalAccess = c && portalAccessClientId === c.id ? portalAccess : null;
   const hasCreatedPortalAccount = Boolean(
-    c && portalAccess && portalAccessClientId === c.id && (portalAccess.status === 'account_created' || portalAccess.linked)
+    activeClientPortalAccess && (activeClientPortalAccess.status === 'account_created' || activeClientPortalAccess.linked)
   );
+  const isPortalPaused = activeClientPortalAccess?.status === 'paused';
   const isTemplateLockedForClient = useCallback(
-    (template: MessageTemplate) => !hasCreatedPortalAccount && templateUsesPortalLink(template) && template.template_key !== 'portal_invite',
-    [hasCreatedPortalAccount],
+    (template: MessageTemplate) => Boolean(isPortalPaused && templateUsesPortalLink(template)),
+    [isPortalPaused],
   );
   const visibleClients = s.clients.filter((client) => client.name.toLocaleLowerCase().includes(clientSearch.trim().toLocaleLowerCase()));
   const thread = c ? (s.threads[c.id] || []).slice().sort((a, b) => a.at.getTime() - b.at.getTime()) : [];
@@ -205,6 +210,8 @@ export function WhatsAppPage() {
     setTelegramInfo('');
     setPortalActionMessage('');
     setPortalActionError('');
+    setTemplateError('');
+    setTemplateApplyError('');
   }, [channel, c?.id]);
 
   useEffect(() => {
@@ -524,14 +531,27 @@ export function WhatsAppPage() {
   }
 
   async function applyTemplate(template: MessageTemplate, openChats = false) {
-    if (applyingTemplateId || !c) return;
+    if (applyingTemplateId) return;
+    if (!c) {
+      setTemplateError('Select a client first before using a template.');
+      return;
+    }
+    const targetClientId = c.id;
     setApplyingTemplateId(template.id);
     setTemplateError('');
     setTemplateApplyError('');
     try {
-      const activePortalAccess = portalAccessClientId === c.id ? portalAccess : null;
+      const activePortalAccess = portalAccessClientId === targetClientId ? portalAccess : null;
       const message = await fillPortalTemplate(template, c, activePortalAccess);
       setInput(message);
+      if (!activePortalAccess?.portalLink && (templateUsesPortalLink(template) || template.template_key === 'portal_invite')) {
+        void fetchClientPortalAccess(targetClientId)
+          .then((access) => {
+            setPortalAccess(access);
+            setPortalAccessClientId(targetClientId);
+          })
+          .catch(() => undefined);
+      }
       if (openChats) {
         setComposerExpanded(true);
         dispatch({ type: 'WA_TAB', tab: 'chats' });
@@ -590,6 +610,52 @@ export function WhatsAppPage() {
       setTemplates((current) => current.filter((item) => item.id !== template.id));
     } catch (error) {
       setTemplateError(error instanceof Error ? error.message : 'Could not delete template.');
+    }
+  }
+
+  /**
+   * Manual refresh: re-fetches both the Telegram bot status and the current
+   * client's conversation link in parallel. Increments the retry counters so
+   * the existing polling useEffects re-run immediately with fresh data.
+   *
+   * Error handling:
+   *  - If either call fails we surface the error but keep existing data intact.
+   *  - A short debounce (isRefreshing guard) prevents double-clicks.
+   *  - Telegram previews and unread counts are also refreshed as a bonus.
+   */
+  async function refreshConnections() {
+    if (isRefreshing) return;
+    setIsRefreshing(true);
+    setRefreshError('');
+    try {
+      // Run both fetches in parallel for speed.
+      await Promise.all([
+        // Re-trigger the Telegram status polling effect.
+        (async () => { setTelegramStatusRetry((n) => n + 1); })(),
+        // Re-trigger the Telegram conversation polling effect.
+        (async () => { setTelegramRetry((n) => n + 1); })(),
+        // Refresh unread counts and previews while we're at it.
+        loadUnreadCounts(),
+        (async () => {
+          try {
+            const previews = await fetchTelegramPreviews();
+            setTelegramPreviews(previews);
+          } catch {
+            // Non-critical — swallow silently.
+          }
+        })(),
+      ]);
+    } catch (error) {
+      setRefreshError(
+        error instanceof Error
+          ? error.message
+          : 'Refresh failed. Please try again.',
+      );
+    } finally {
+      // Keep the spinner visible for at least 600 ms so the user can see
+      // the animation even on a fast LAN — this avoids a jarring flash.
+      await new Promise<void>((resolve) => setTimeout(resolve, 600));
+      setIsRefreshing(false);
     }
   }
 
@@ -923,16 +989,26 @@ export function WhatsAppPage() {
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: 8 }}>
             <b>Message templates</b>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span className={'chip sm ' + (portalAccessLoading ? 'amber' : hasCreatedPortalAccount ? 'green' : 'amber')}>
-                {portalAccessLoading ? 'Checking portal…' : hasCreatedPortalAccount ? 'Portal Active' : 'Portal Not Created'}
+              <span className={'chip sm ' + (portalAccessLoading ? 'amber' : hasCreatedPortalAccount ? 'green' : isPortalPaused ? 'amber' : activeClientPortalAccess?.portalLink ? 'blue' : 'amber')}>
+                {portalAccessLoading
+                  ? 'Checking portal…'
+                  : hasCreatedPortalAccount
+                    ? 'Portal Active'
+                    : isPortalPaused
+                      ? 'Portal Paused'
+                      : activeClientPortalAccess?.portalLink
+                        ? 'Invite Link Ready'
+                        : 'Invite on Use'}
               </span>
               <span className="chip sm blue">{visibleTemplates.length}</span>
             </div>
           </div>
           <small>
-            {hasCreatedPortalAccount
-              ? 'Click any template to insert it into your message box'
-              : 'Website portal link templates are locked until this client creates their portal account'}
+            {isPortalPaused
+              ? 'Portal access is paused for this client. Resume portal access before sending portal link templates.'
+              : hasCreatedPortalAccount
+                ? 'Click any template to insert it into your message box'
+                : 'Click any template to insert it — portal links will include this client’s personal invite link'}
           </small>
         </div>
         <input
@@ -971,7 +1047,7 @@ export function WhatsAppPage() {
                       type="button"
                       role="menuitem"
                       className={'telegram-template-option' + (locked ? ' is-locked' : '')}
-                      title={locked ? 'Client has not created their portal account yet' : undefined}
+                      title={locked ? 'Portal access is paused for this client' : undefined}
                       onClick={() => {
                         if (locked) return;
                         void applyTemplate(template);
@@ -982,9 +1058,9 @@ export function WhatsAppPage() {
                       <span className="telegram-template-option-icon"><Icon name={locked ? 'lock' : getTemplateIcon(template)} size={14} /></span>
                       <span>
                         <b>{applyingTemplateId === template.id ? 'Preparing…' : template.name}</b>
-                        <small>{locked ? 'Requires client portal account creation before sending portal link' : fillTpl(template.body, clientFirstName, portalAccess?.portalLink || undefined)}</small>
+                        <small>{locked ? 'Resume client portal access before sending portal link' : fillTpl(template.body, clientFirstName, activeClientPortalAccess?.portalLink || undefined)}</small>
                       </span>
-                      <span className={'chip sm ' + (locked ? 'amber' : 'green')}>{locked ? 'Portal required' : 'Default'}</span>
+                      <span className={'chip sm ' + (locked ? 'amber' : 'green')}>{locked ? 'Portal paused' : 'Default'}</span>
                     </button>
                   );
                 })}
@@ -1007,7 +1083,7 @@ export function WhatsAppPage() {
                       type="button"
                       role="menuitem"
                       className={'telegram-template-option' + (locked ? ' is-locked' : '')}
-                      title={locked ? 'Client has not created their portal account yet' : undefined}
+                      title={locked ? 'Portal access is paused for this client' : undefined}
                       onClick={() => {
                         if (locked) return;
                         void applyTemplate(template);
@@ -1018,9 +1094,9 @@ export function WhatsAppPage() {
                       <span className="telegram-template-option-icon"><Icon name={locked ? 'lock' : getTemplateIcon(template)} size={14} /></span>
                       <span>
                         <b>{applyingTemplateId === template.id ? 'Preparing…' : template.name}</b>
-                        <small>{locked ? 'Requires client portal account creation before sending portal link' : fillTpl(template.body, clientFirstName, portalAccess?.portalLink || undefined)}</small>
+                        <small>{locked ? 'Resume client portal access before sending portal link' : fillTpl(template.body, clientFirstName, activeClientPortalAccess?.portalLink || undefined)}</small>
                       </span>
-                      <span className={'chip sm ' + (locked ? 'amber' : 'violet')}>{locked ? 'Portal required' : 'Private'}</span>
+                      <span className={'chip sm ' + (locked ? 'amber' : 'violet')}>{locked ? 'Portal paused' : 'Private'}</span>
                     </button>
                   );
                 })}
@@ -1066,6 +1142,9 @@ export function WhatsAppPage() {
           totalUnreadAcrossClients={totalUnreadAcrossClients}
           telegramConnecting={telegramConnecting}
           onConnectTelegram={() => void connectTelegram()}
+          isRefreshing={isRefreshing}
+          refreshError={refreshError}
+          onRefreshConnections={() => void refreshConnections()}
           whatsAppLoading={whatsAppLoading}
           whatsAppReady={whatsAppReady}
           onOpenSchedule={() => {
@@ -1194,6 +1273,7 @@ export function WhatsAppPage() {
         {s.ui.wa.tab === 'templates' && (
           <TemplatesPanel
             client={c}
+            portalAccess={activeClientPortalAccess}
             templatesLoading={templatesLoading}
             templateError={templateError}
             onDismissError={() => setTemplateError('')}

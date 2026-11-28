@@ -1,8 +1,8 @@
 import type { RefObject } from 'react';
 import { Icon } from '../Icon';
-import type { MessageTemplate } from '../../lib/api';
+import type { ClientPortalAccess, MessageTemplate } from '../../lib/api';
 import type { Client } from '../../types';
-import { TEMPLATE_COUNTRIES, fillTpl, getTemplateIcon, type TemplateCountryCode } from './types';
+import { TEMPLATE_COUNTRIES, fillTpl, getTemplateIcon, templateUsesPortalLink, type TemplateCountryCode } from './types';
 
 function TemplateCardSkeleton() {
   return (
@@ -27,6 +27,7 @@ function TemplateCardSkeleton() {
 
 interface TemplatesPanelProps {
   client?: Client;
+  portalAccess?: ClientPortalAccess | null;
   templatesLoading: boolean;
   templateError: string;
   onDismissError: () => void;
@@ -53,6 +54,7 @@ interface TemplatesPanelProps {
 
 export function TemplatesPanel({
   client,
+  portalAccess,
   templatesLoading,
   templateError,
   onDismissError,
@@ -230,7 +232,7 @@ export function TemplatesPanel({
                 </div>
                 <div className="wa-tpl-preview-bubble">
                   {templateForm.body.trim()
-                    ? fillTpl(templateForm.body, client?.contact?.split(' ')[0] || 'Rajesh')
+                    ? fillTpl(templateForm.body, client?.contact?.split(' ')[0] || 'Rajesh', portalAccess?.portalLink || undefined)
                     : <span className="wa-tpl-preview-empty">Your personalized message preview will appear here in real-time as you type...</span>}
                 </div>
               </div>
@@ -308,14 +310,15 @@ export function TemplatesPanel({
                   </div>
                 </div>
                 <p className="wa-tpl-card-preview">
-                  {fillTpl(template.body, client?.contact?.split(' ')[0] || 'Client')}
+                  {fillTpl(template.body, client?.contact?.split(' ')[0] || 'Client', portalAccess?.portalLink || undefined)}
                 </p>
                 <div className="wa-template-footer">
                   <span className="sp" />
                   <button
                     className="btn sm pri"
                     onClick={() => onApplyTemplate(template)}
-                    disabled={!!applyingTemplateId}
+                    disabled={!!applyingTemplateId || (portalAccess?.status === 'paused' && templateUsesPortalLink(template))}
+                    title={portalAccess?.status === 'paused' && templateUsesPortalLink(template) ? 'Resume client portal access before sending a portal link' : undefined}
                   >
                     {applyingTemplateId === template.id
                       ? <><span className="spin spin-light" />Preparing…</>
@@ -364,7 +367,7 @@ export function TemplatesPanel({
                     </div>
                   </div>
                   <p className="wa-tpl-card-preview">
-                    {fillTpl(template.body, client?.contact?.split(' ')[0] || 'Client')}
+                    {fillTpl(template.body, client?.contact?.split(' ')[0] || 'Client', portalAccess?.portalLink || undefined)}
                   </p>
                   <div className="wa-template-footer">
                     <button className="btn sm" onClick={() => onStartEdit(template)}>
@@ -382,7 +385,8 @@ export function TemplatesPanel({
                     <button
                       className="btn sm pri"
                       onClick={() => onApplyTemplate(template)}
-                      disabled={!!applyingTemplateId}
+                      disabled={!!applyingTemplateId || (portalAccess?.status === 'paused' && templateUsesPortalLink(template))}
+                      title={portalAccess?.status === 'paused' && templateUsesPortalLink(template) ? 'Resume client portal access before sending a portal link' : undefined}
                     >
                       {applyingTemplateId === template.id
                         ? <><span className="spin spin-light" />Preparing…</>

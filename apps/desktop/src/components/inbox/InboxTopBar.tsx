@@ -14,6 +14,12 @@ interface InboxTopBarProps {
   totalUnreadAcrossClients: number;
   telegramConnecting: boolean;
   onConnectTelegram: () => void;
+  /** Whether a manual connection refresh is in progress */
+  isRefreshing: boolean;
+  /** Refresh error message, if the last refresh attempt failed */
+  refreshError: string;
+  /** Trigger a full refresh of both Telegram status and the current client conversation */
+  onRefreshConnections: () => void;
   whatsAppLoading: boolean;
   whatsAppReady: boolean;
   onOpenSchedule: () => void;
@@ -33,10 +39,15 @@ export function InboxTopBar({
   totalUnreadAcrossClients,
   telegramConnecting,
   onConnectTelegram,
+  isRefreshing,
+  refreshError,
+  onRefreshConnections,
   whatsAppLoading,
   whatsAppReady,
   onOpenSchedule,
 }: InboxTopBarProps) {
+  const refreshDisabled = isRefreshing || telegramLoading || isTelegramConversationLoading || telegramConnecting;
+
   return (
     <header className="inbox-topbar" data-tour="inbox-controls">
       <div className="inbox-topbar-left">
@@ -59,9 +70,62 @@ export function InboxTopBar({
               <i className="sdot" style={{ margin: 0 }} />
               {telegramLoading ? 'Checking…' : telegramReady ? `@${telegramBot}` : 'Offline'}
             </span>
-            <span className={'chip wa-linked-status ' + (isTelegramConversationLoading ? 'amber' : isTelegramLinkedForCurrentClient ? 'green' : 'amber')}>
+            <span
+              className={
+                'chip wa-linked-status ' +
+                (isTelegramConversationLoading ? 'amber' : isTelegramLinkedForCurrentClient ? 'green' : 'amber')
+              }
+            >
               {isTelegramConversationLoading ? 'Loading…' : isTelegramLinkedForCurrentClient ? 'Client linked' : 'Not linked'}
             </span>
+
+            {/* ── Refresh connections button ── */}
+            <button
+              type="button"
+              className={`inbox-refresh-btn${isRefreshing ? ' refreshing' : ''}${refreshError ? ' has-error' : ''}`}
+              onClick={onRefreshConnections}
+              disabled={refreshDisabled}
+              aria-label={
+                isRefreshing
+                  ? 'Refreshing connections…'
+                  : refreshError
+                    ? `Refresh failed: ${refreshError}. Click to retry.`
+                    : 'Refresh Telegram status and client link'
+              }
+              title={
+                isRefreshing
+                  ? 'Refreshing connections…'
+                  : refreshError
+                    ? `Error: ${refreshError} — click to retry`
+                    : 'Refresh Telegram status and client link'
+              }
+            >
+              <svg
+                className="inbox-refresh-icon"
+                viewBox="0 0 16 16"
+                width="13"
+                height="13"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M13.65 2.35A8 8 0 1 0 15 8h-1.5A6.5 6.5 0 1 1 8 1.5c1.8 0 3.43.73 4.6 1.9L10 6h5V1l-1.35 1.35Z"
+                  fill="currentColor"
+                />
+              </svg>
+              {refreshError && !isRefreshing && (
+                <svg
+                  className="inbox-refresh-error-dot"
+                  viewBox="0 0 6 6"
+                  width="6"
+                  height="6"
+                  aria-hidden="true"
+                >
+                  <circle cx="3" cy="3" r="3" fill="currentColor" />
+                </svg>
+              )}
+            </button>
+
             {totalUnreadAcrossClients > 0 && (
               <span
                 className="chip wa-total-unread-pill"

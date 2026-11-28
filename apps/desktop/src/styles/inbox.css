@@ -1187,3 +1187,130 @@
     padding: 9px 6px;
   }
 }
+
+
+/* ── Inbox Refresh Button ─────────────────────────────────────── */
+/*
+ * Sits inline with the status pills, right after the "Client linked" chip.
+ * - Idle:      icon-only ghost pill, inherits --tx3 color
+ * - Hover:     brightens to --tx, slight bg tint
+ * - Refreshing (.refreshing): icon spins, pointer events off
+ * - Error (.has-error): error-red accent so users notice the failed refresh
+ * - Disabled:  reduced opacity, no pointer
+ */
+@keyframes inbox-refresh-spin {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(360deg); }
+}
+
+.inbox-refresh-btn {
+  /* Layout */
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  /* Appearance */
+  border-radius: 50%;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--tx3);
+  cursor: pointer;
+  /* Transitions */
+  transition:
+    background 0.15s ease,
+    color 0.15s ease,
+    border-color 0.15s ease,
+    opacity 0.15s ease,
+    box-shadow 0.15s ease;
+  /* Prevent text selection on rapid clicks */
+  user-select: none;
+}
+
+/* Hover state */
+.inbox-refresh-btn:hover:not(:disabled) {
+  background: var(--card2);
+  border-color: var(--line);
+  color: var(--tx);
+}
+
+/* Focus-visible ring (keyboard accessibility) */
+.inbox-refresh-btn:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+/* Active press */
+.inbox-refresh-btn:active:not(:disabled) {
+  background: var(--line);
+  transform: scale(0.9);
+}
+
+/* Disabled state */
+.inbox-refresh-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+/* Spinning state — the icon rotates, button is non-interactive */
+.inbox-refresh-btn.refreshing {
+  color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 10%, transparent);
+  border-color: color-mix(in srgb, var(--blue) 30%, var(--line));
+  pointer-events: none;
+}
+
+.inbox-refresh-btn.refreshing .inbox-refresh-icon {
+  animation: inbox-refresh-spin 0.65s linear infinite;
+  transform-origin: center;
+}
+
+/* Error state — red dot appears, icon turns amber */
+.inbox-refresh-btn.has-error {
+  color: var(--amber);
+  border-color: color-mix(in srgb, var(--amber) 40%, var(--line));
+}
+
+.inbox-refresh-btn.has-error:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--amber) 10%, transparent);
+}
+
+/* The red ● dot that overlays bottom-right on error */
+.inbox-refresh-error-dot {
+  position: absolute;
+  bottom: 1px;
+  right: 1px;
+  color: var(--red);
+  pointer-events: none;
+  animation: unreadChipIn 0.2s ease-out;
+}
+
+/* Smooth icon transition (non-spinning states) */
+.inbox-refresh-icon {
+  display: block;
+  flex-shrink: 0;
+  transition: transform 0.2s ease;
+  transform-origin: center;
+}
+
+/* Light-mode overrides */
+:root[data-theme="light"] .inbox-refresh-btn:hover:not(:disabled) {
+  background: var(--card2);
+  border-color: var(--line2);
+}
+
+:root[data-theme="light"] .inbox-refresh-btn.refreshing {
+  background: color-mix(in srgb, var(--blue) 8%, transparent);
+}
+
+/* Responsive: hide text siblings but keep the button */
+@media (max-width: 860px) {
+  .inbox-refresh-btn {
+    width: 22px;
+    height: 22px;
+  }
+}

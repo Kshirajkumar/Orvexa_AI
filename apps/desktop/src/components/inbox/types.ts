@@ -145,20 +145,22 @@ export async function fillPortalTemplate(
 ) {
   const clientName = client.contact ? client.contact.split(' ')[0] : 'Client';
   const defaultPortalUrl = 'https://orvvexa.vercel.app/portal';
-  const hasPortalAccount = Boolean(portalAccess && (portalAccess.status === 'account_created' || portalAccess.linked));
 
-  if (template.template_key === 'portal_invite') {
-    const invitation = await inviteClientToPortal(client.id);
-    if (!invitation?.link) throw new Error('The client portal link could not be resolved. Please open the client profile and check portal access.');
-    return fillTpl(template.body, clientName, invitation.link);
+  if (!templateUsesPortalLink(template) && template.template_key !== 'portal_invite') {
+    return fillTpl(template.body, clientName, defaultPortalUrl);
   }
 
-  if (templateUsesPortalLink(template)) {
-    if (!hasPortalAccount) {
-      throw new Error('This client has not created a Client Portal account yet. Website portal link templates are only available after portal account creation.');
-    }
-    return fillTpl(template.body, clientName, portalAccess?.portalLink || defaultPortalUrl);
+  if (portalAccess?.status === 'paused') {
+    throw new Error('This client’s Client Portal access is currently paused. Resume portal access before sending a portal link.');
   }
 
-  return fillTpl(template.body, clientName, defaultPortalUrl);
+  if (portalAccess?.portalLink) {
+    return fillTpl(template.body, clientName, portalAccess.portalLink);
+  }
+
+  const invitation = await inviteClientToPortal(client.id);
+  if (!invitation?.link) {
+    throw new Error('The client portal link could not be resolved. Please open the client profile and check portal access.');
+  }
+  return fillTpl(template.body, clientName, invitation.link);
 }
