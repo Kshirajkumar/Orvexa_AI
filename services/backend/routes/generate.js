@@ -249,23 +249,28 @@ Authorized Signatory / CA Representative
 
 function generateComputationSheet(client, docs, ay) {
   const form16 = docs.find(d => d.category === 'Form16')?.extracted_data || {};
+  const amount = (value, aliases = []) => {
+    const candidate = [value, ...aliases.map(alias => form16[alias])]
+      .find(item => typeof item === 'number' && Number.isFinite(item));
+    return candidate === undefined ? 'Not provided' : `₹ ${candidate.toLocaleString('en-IN')}`;
+  };
   const lines = [
     `TAX COMPUTATION SHEET — ${client.name} (PAN: ${client.pan || 'N/A'})`,
     `Assessment Year: ${ay}`,
     `Prepared by TaxFlow AI — ${new Date().toLocaleDateString('en-IN')}`,
     `${'─'.repeat(60)}`,
     `INCOME DETAILS`,
-    `  Gross Salary / Income:        ₹ ${(form16.gross_salary || 0).toLocaleString('en-IN')}`,
-    `  Less: Standard Deduction:     ₹ ${(form16.standard_deduction || 50000).toLocaleString('en-IN')}`,
-    `  Less: HRA Exemption:          ₹ ${(form16.hra_exemption || 0).toLocaleString('en-IN')}`,
-    `  Net Taxable Income:           ₹ ${(form16.net_taxable_income || 0).toLocaleString('en-IN')}`,
+    `  Gross Salary / Income:        ${amount(form16.gross_salary)}`,
+    `  Less: Standard Deduction:     ${amount(form16.standard_deduction)}`,
+    `  Less: HRA Exemption:          ${amount(form16.hra_exemption)}`,
+    `  Net Taxable Income:           ${amount(form16.net_taxable_income, ['total_taxable_income'])}`,
     `${'─'.repeat(60)}`,
     `DEDUCTIONS (Chapter VI-A)`,
-    `  Section 80C:                  ₹ ${(form16.section_80c || 0).toLocaleString('en-IN')}`,
-    `  Section 80D:                  ₹ ${(form16.section_80d || 0).toLocaleString('en-IN')}`,
+    `  Section 80C:                  ${amount(form16.section_80c, ['ded_80c'])}`,
+    `  Section 80D:                  ${amount(form16.section_80d, ['ded_80d'])}`,
     `${'─'.repeat(60)}`,
     `TAX COMPUTATION`,
-    `  Total TDS Deducted:           ₹ ${(form16.total_tds || 0).toLocaleString('en-IN')}`,
+    `  Total TDS Deducted:           ${amount(form16.total_tds, ['tds_deducted_total'])}`,
     `${'─'.repeat(60)}`,
     `Documents verified: ${docs.length} | Generated: ${new Date().toISOString()}`
   ];

@@ -112,15 +112,21 @@ router.post('/process', async (req, res) => {
       return res.status(415).json({ success: false, message: 'AI extraction currently supports PDF, PNG, JPEG, and WEBP documents.' });
     }
 
-    const { error: processingError } = await supabase.from('documents_metadata')
+    const { data: claimedDocument, error: processingError } = await supabase.from('documents_metadata')
       .update({
         extraction_status: 'processing',
         category: docCategory,
         updated_at: new Date().toISOString()
       })
       .eq('id', doc.id)
-      .eq('client_id', doc.client_id);
+      .eq('client_id', doc.client_id)
+      .or('extraction_status.is.null,extraction_status.neq.processing')
+      .select('id')
+      .maybeSingle();
     if (processingError) throw processingError;
+    if (!claimedDocument) {
+      return res.status(409).json({ success: false, code: 'EXTRACTION_IN_PROGRESS', message: 'This document is already being extracted. Wait for the current run to finish before retrying.' });
+    }
 
     // Step 3: Delegate execution to deep ExtractionEngine
     const geminiConfig = await getGeminiConfig(req.user.id);
@@ -304,7 +310,7 @@ router.post('/save', async (req, res) => {
       }
     }
 
-    const { error: processingError } = await supabase
+    const { data: claimedDocument, error: processingError } = await supabase
       .from('documents_metadata')
       .update({
         extraction_status: 'processing',
@@ -312,8 +318,14 @@ router.post('/save', async (req, res) => {
         updated_at: new Date().toISOString(),
       })
       .eq('id', document.id)
-      .eq('client_id', document.client_id);
+      .eq('client_id', document.client_id)
+      .or('extraction_status.is.null,extraction_status.neq.processing')
+      .select('id')
+      .maybeSingle();
     if (processingError) throw processingError;
+    if (!claimedDocument) {
+      return res.status(409).json({ success: false, code: 'EXTRACTION_IN_PROGRESS', message: 'This document is already being extracted. Wait for the current run to finish before retrying.' });
+    }
 
     const model = typeof req.body.model === 'string' ? req.body.model.slice(0, 200) : 'OpenRouter';
     const inputTokens = Number.isSafeInteger(req.body.inputTokens) && req.body.inputTokens >= 0 ? req.body.inputTokens : 0;
@@ -328,6 +340,9 @@ router.post('/save', async (req, res) => {
     const providerRaw = req.body.providerRaw && typeof req.body.providerRaw === 'object' && !Array.isArray(req.body.providerRaw)
       ? req.body.providerRaw
       : null;
+    if (providerRaw && JSON.stringify(providerRaw).length > 200_000) {
+      return res.status(413).json({ success: false, message: 'Provider metadata is too large to save.' });
+    }
 
     extractionRunId = await startExtractionRun({
       userId: req.user.id,
@@ -343,10 +358,12 @@ router.post('/save', async (req, res) => {
       data: extractedData,
       category,
       versionKind: document.current_extraction_version ? 'ai_rerun' : 'ai',
-      providerScore: req.body.providerScore,
+      providerScore: null,
       providerRaw,
-      fieldConfidence,
+      // Desktop-reported confidence is not independently verifiable by the server.
+      fieldConfidence: {},
       fieldEvidence,
+      confidenceSource: 'client_reported_untrusted',
       validationWarnings: validateExtractedDataQuality(extractedData, category),
       extractionRunId,
     });

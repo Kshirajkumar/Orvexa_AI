@@ -37,7 +37,7 @@ export interface AppState {
   ui: {
     wa: { client: string; tab: 'chats' | 'reminders' | 'templates' };
     ex: { sel: string; filter: string };
-    review: { documentId: string; clientId: string; fileName: string; category: string; extractedData: Record<string, unknown> };
+    review: { documentId: string; clientId: string; fileName: string; category: string; extractedData: Record<string, unknown>; reviewWarnings?: string[]; reviewScore?: number | null };
     fs: { open: Set<string>; sel: string | null; q: string };
     dl: { open: Set<string> };
     gen: { client: string; period: string; types: Set<string> };
@@ -120,7 +120,7 @@ type Action =
   | { type: 'EX_RUN_DONE'; id: string }
   | { type: 'EX_APPROVE'; id: string }
   | { type: 'EX_EDIT_FIELD'; id: string; field: string; value: string | number }
-  | { type: 'OPEN_EXTRACTION_REVIEW'; payload: { documentId: string; clientId: string; fileName: string; category: string; extractedData: Record<string, unknown> } }
+  | { type: 'OPEN_EXTRACTION_REVIEW'; payload: { documentId: string; clientId: string; fileName: string; category: string; extractedData: Record<string, unknown>; reviewWarnings?: string[]; reviewScore?: number | null } }
   | { type: 'CLEAR_EXTRACTION_REVIEW' }
   | { type: 'FS_TOGGLE'; key: string }
   | { type: 'FS_SELECT'; id: string | null }

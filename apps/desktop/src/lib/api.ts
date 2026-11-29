@@ -1088,20 +1088,26 @@ export async function fetchDocumentPreview(documentId: string, signal?: AbortSig
 }
 
 export async function verifyDocumentExtraction(documentId: string, verifiedBy = 'CA Admin', correctedData?: Record<string, unknown>, note = 'Reviewed in Orvexa AI') {
+  let res: Response;
   try {
-    const res = await fetch(`${API_BASE_URL}/documents/${encodeURIComponent(documentId)}/verify`, {
+    res = await fetch(`${API_BASE_URL}/documents/${encodeURIComponent(documentId)}/verify`, {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify({ verifiedBy, correctedData, note })
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) throw new Error(json.message || `Could not save the reviewed extraction (HTTP ${res.status}).`);
-
-    return json;
-  } catch (err) {
-    console.error('Failed to verify document', err);
-    return null;
+  } catch {
+    throw new Error('The reviewed extraction could not be saved because the backend is unavailable.');
   }
+  let json: any = null;
+  try {
+    json = await res.json();
+  } catch {
+    throw new Error(`Could not save the reviewed extraction (HTTP ${res.status}).`);
+  }
+  if (!res.ok || !json.success) {
+    throw new Error(json.message || `Could not save the reviewed extraction (HTTP ${res.status}).`);
+  }
+  return json;
 }
 
 export interface FilingUploadPurpose {

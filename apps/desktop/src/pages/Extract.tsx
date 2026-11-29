@@ -46,6 +46,8 @@ interface QueueItem {
   error?: string;
   message?: string;
   extractedData?: Record<string, unknown>;
+  reviewWarnings?: string[];
+  reviewScore?: number | null;
   approved?: boolean;
 }
 
@@ -607,11 +609,22 @@ export function ExtractPage() {
             throw new Error('The extraction service did not return valid structured fields. The original file is still stored safely.');
           }
 
+          const envelope = result.data?.extraction_envelope;
+          const reviewWarnings = Array.isArray(envelope?.warnings)
+            ? envelope.warnings.map((warning: unknown) => typeof warning === 'string'
+              ? warning
+              : warning && typeof warning === 'object' && 'message' in warning
+                ? String((warning as { message: unknown }).message)
+                : JSON.stringify(warning))
+            : [];
+
           const doneMessage = result.message || 'Draft fields saved for review. They are not approved invoice data.';
           updateQueueItem(nextItem.id, {
             status: 'done',
             progress: 100,
             extractedData,
+            reviewWarnings,
+            reviewScore: typeof envelope?.overall_score?.review_score === 'number' ? envelope.overall_score.review_score : null,
             message: doneMessage,
             documentId: currentDocId,
           });
@@ -832,6 +845,8 @@ export function ExtractPage() {
         fileName: activeResultItem.fileName,
         category: activeResultItem.category,
         extractedData: data,
+        reviewWarnings: activeResultItem.reviewWarnings,
+        reviewScore: activeResultItem.reviewScore,
       },
     });
   }

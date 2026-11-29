@@ -90,3 +90,14 @@ test('exact processed-file duplicate guard runs before category/provider work', 
   assert.match(routeSource, /\.eq\('file_sha256', doc\.file_sha256\)/);
   assert.match(routeSource, /\.eq\('client_id', doc\.client_id\)/);
 });
+
+test('extraction claims are conditional so concurrent clicks cannot start two runs', () => {
+  assert.match(routeSource, /extraction_status\.is\.null,extraction_status\.neq\.processing/);
+  assert.match(routeSource, /code: 'EXTRACTION_IN_PROGRESS'/);
+});
+
+test('verification requires an existing extraction result', () => {
+  const documentsSource = fs.readFileSync(path.join(__dirname, '..', 'routes', 'documents.js'), 'utf8');
+  assert.match(documentsSource, /no saved extraction to verify/);
+  assert.match(documentsSource, /current_extraction_version/);
+});

@@ -713,7 +713,7 @@ router.post('/:id/verify', async (req, res) => {
     if (isConnected && supabase) {
       const ownedClientIds = await getOwnedClientIds(req.user.id);
       const { data: document, error: documentError } = await supabase.from('documents_metadata')
-        .select('id, client_id, category, source')
+        .select('id, client_id, category, source, extracted_data, current_extraction_version')
         .eq('id', req.params.id)
         .is('deletion_requested_at', null)
         .in('client_id', ownedClientIds.length ? ownedClientIds : ['00000000-0000-0000-0000-000000000000'])
@@ -721,6 +721,9 @@ router.post('/:id/verify', async (req, res) => {
       if (documentError) throw documentError;
       if (!document || document.source === 'Telegram') {
         return res.status(404).json({ success: false, message: 'Document not found.' });
+      }
+      if (!document.current_extraction_version && !document.extracted_data) {
+        return res.status(409).json({ success: false, message: 'This document has no saved extraction to verify. Run AI extraction first.' });
       }
       if (document.category === 'GST') {
         return res.status(409).json({

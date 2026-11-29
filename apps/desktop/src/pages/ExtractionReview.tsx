@@ -66,6 +66,7 @@ export function ExtractionReviewPage() {
   const entries = useMemo(() => Object.entries(fields), [fields]);
   const hasFieldErrors = Object.keys(fieldErrors).length > 0;
   const isInvoice = review.category === 'GST';
+  const reviewWarnings = review.reviewWarnings || [];
 
   useEffect(() => {
     const initialFields = review.extractedData || {};
@@ -252,6 +253,13 @@ export function ExtractionReviewPage() {
           <span className="review-confidence"><i />AI confidence is not calibrated</span>
         </div>
         <div className="card-b">
+          {(reviewWarnings.length > 0 || review.reviewScore !== null && review.reviewScore !== undefined) && (
+            <div className="review-warning-summary" role="status">
+              <b>AI review signals</b>
+              {review.reviewScore !== null && review.reviewScore !== undefined && <span>Review score: {Math.round(review.reviewScore * 100)}% — not a correctness guarantee.</span>}
+              {reviewWarnings.map((warning, index) => <span key={`${warning}-${index}`}>{warning}</span>)}
+            </div>
+          )}
           {entries.length ? <div className="review-fields">
             {entries.map(([key, value]) => {
                       const isJson = JSON_FIELDS.has(key) || (value !== null && typeof value === 'object');

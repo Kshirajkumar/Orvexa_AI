@@ -97,3 +97,14 @@ test('score remains bounded and penalizes warnings', () => {
   const score = calculateExtractionScore({ fields: { a: { status: 'found' } }, warnings: ['x', 'y'] });
   assert.ok(score.computed_score >= 0 && score.computed_score <= 1);
 });
+
+test('missing confidence is never counted as high confidence', () => {
+  const score = calculateExtractionScore({
+    fields: {
+      pan: { status: 'found', confidence: null },
+      name: { status: 'found', confidence: 0.95 },
+    },
+    warnings: [],
+  });
+  assert.equal(score.review_score, 0.5);
+});

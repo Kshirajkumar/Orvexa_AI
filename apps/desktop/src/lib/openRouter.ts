@@ -1,8 +1,7 @@
 import { getOpenRouterApiKey } from './secureCredentials';
 import contracts from '../../../../packages/extraction-contracts/contracts.json';
-import officialManifest from '../../../../packages/extraction-contracts/official_itr_ay2026_fields.json';
 import prompts from '../../../../packages/extraction-contracts/prompts.json';
-import { CURRENT_SUPPORTED_ASSESSMENT_YEAR } from './assessmentYear';
+import { CURRENT_SUPPORTED_ASSESSMENT_YEAR, officialManifestForAssessmentYear } from './assessmentYear';
 
 const OPENROUTER_API = 'https://openrouter.ai/api/v1';
 const USE_LOCAL_KEY_SETTING = 'taxflow_use_local_openrouter_key';
@@ -561,6 +560,7 @@ function extractionPrompt(category: string, assessmentYear = CURRENT_SUPPORTED_A
   if (!schema) throw new Error(`The extraction category "${category}" is not supported yet.`);
   const accuracyInstruction = 'Return {"data": <the object shape above>, "accuracy_score": <number from 0 to 1>, "field_confidence": {"canonical_field_name": <number from 0 to 1>}, "field_evidence": {"canonical_field_name": {"page": <positive integer>, "quote": <short visible source text>}}}.';
   const officialForm = norm === 'ITR2' ? 'ITR2' : 'ITR1';
+  const officialManifest = officialManifestForAssessmentYear(assessmentYear);
   const officialGuide = ['ITR1', 'ITR2', 'IncomeTax'].includes(norm)
     ? `\n\nOFFICIAL AY ${assessmentYear} FIELD GUIDE: Put visible official return values under official_sections using these paths and types. Preserve nested structure and array rows; do not invent missing values.\n${officialManifest.forms[officialForm].fields.map(field => `${field.path}: ${field.type}`).join('\n')}`
     : '';

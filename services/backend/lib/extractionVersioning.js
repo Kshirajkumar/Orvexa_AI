@@ -172,7 +172,7 @@ function calculateExtractionScore(envelope) {
     const isFound = field.status === 'found' || (field.value !== null && field.value !== undefined);
     const conf = toFiniteNumber(field.confidence);
     const hasWarning = warningFields.has(field.raw_label) || warningFields.has(field.canonical_path);
-    return isFound && (conf === null || conf >= 0.80) && !hasWarning;
+    return isFound && conf !== null && conf >= 0.80 && !hasWarning;
   }).length;
 
   const reviewScore = Number(Math.max(0, Math.min(1, (values.length ? (highConfidenceCount / values.length) : 0) - warningPenalty)).toFixed(4));
@@ -233,6 +233,7 @@ function buildExtractionEnvelope({
   providerRaw = null,
   fieldConfidence = {},
   fieldEvidence = {},
+  confidenceSource = 'provider',
   validationWarnings = [],
   fileName = null,
   mimeType = null,
@@ -264,6 +265,7 @@ function buildExtractionEnvelope({
     extra_fields: canonical.extra_fields,
     warnings: Array.isArray(validationWarnings) ? validationWarnings : [],
     provider_raw: providerRaw,
+    confidence_source: confidenceSource,
     normalization_events: canonical.normalization_events,
   };
 
