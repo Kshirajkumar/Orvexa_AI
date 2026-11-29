@@ -86,7 +86,8 @@
         "tax_due_amount": { "type": "number" },
         "refund_bank_name": { "type": "string" },
         "refund_bank_ifsc": { "type": "string" },
-        "refund_bank_account_last4": { "type": "string" }
+        "refund_bank_account_last4": { "type": "string" },
+        "official_sections": { "type": "object", "additionalProperties": true }
       }
     },
     "ITR1": {
@@ -126,7 +127,8 @@
         "tax_due_amount": { "type": "number" },
         "refund_bank_name": { "type": "string" },
         "refund_bank_ifsc": { "type": "string" },
-        "refund_bank_account_last4": { "type": "string" }
+        "refund_bank_account_last4": { "type": "string" },
+        "official_sections": { "type": "object", "additionalProperties": true }
       }
     },
     "ITR2": {
@@ -171,7 +173,8 @@
         "tax_due_amount": { "type": "number" },
         "refund_bank_name": { "type": "string" },
         "refund_bank_ifsc": { "type": "string" },
-        "refund_bank_account_last4": { "type": "string" }
+        "refund_bank_account_last4": { "type": "string" },
+        "official_sections": { "type": "object", "additionalProperties": true }
       }
     },
     "Form16": {

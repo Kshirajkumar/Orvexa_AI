@@ -1,5 +1,6 @@
 const crypto = require('node:crypto');
 const contracts = require('../../../packages/extraction-contracts/contracts.json');
+const { canonicalizeFilingData } = require('./filingWorkflow');
 
 const FIELD_ALIASES = {
   GST: {
@@ -239,6 +240,9 @@ function buildExtractionEnvelope({
   sha256 = null,
 }) {
   const canonical = canonicalizeFields(data, category);
+  const filingCanonical = ['IncomeTax', 'ITR1', 'ITR2', 'Form16'].includes(category)
+    ? canonicalizeFilingData(data)
+    : null;
   const envelope = {
     document_id: documentId,
     jurisdiction: 'IN',
@@ -254,6 +258,8 @@ function buildExtractionEnvelope({
     sha256: sha256 || document?.file_sha256 || null,
     prompt_version: 'orvexa-extraction-v2',
     source_data: data,
+    canonical_data: filingCanonical?.canonical || null,
+    canonical_aliases: filingCanonical?.aliases || {},
     fields: canonical.fields,
     extra_fields: canonical.extra_fields,
     warnings: Array.isArray(validationWarnings) ? validationWarnings : [],

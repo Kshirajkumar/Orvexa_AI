@@ -106,7 +106,7 @@ CREATE TABLE IF NOT EXISTS documents_metadata (
   file_name           VARCHAR(255) NOT NULL,
   file_type           VARCHAR(30) NOT NULL CHECK (file_type IN ('PDF', 'PNG', 'JPG', 'JPEG', 'WEBP', 'XLS', 'XLSX', 'CSV', 'DOC', 'DOCX', 'OTHER')),
   file_size_kb        NUMERIC(10,2),
-  category            VARCHAR(50) NOT NULL CHECK (category IN ('GST', 'IncomeTax', 'Form16', 'BankStatement', 'Notice', 'TDS', 'Audit', 'General', 'Extracted', 'Generated')),
+  category            VARCHAR(50) NOT NULL CHECK (category IN ('GST', 'IncomeTax', 'ITR1', 'ITR2', 'Form16', 'BankStatement', 'Notice', 'TDS', 'Audit', 'General', 'Extracted', 'Generated')),
   source              VARCHAR(20) DEFAULT 'Manual' CHECK (source IN ('WhatsApp', 'Telegram', 'Manual', 'Portal', 'Upload')),
   status              VARCHAR(30) DEFAULT 'Pending' CHECK (status IN ('Pending', 'Processing', 'Extracted', 'Verified', 'Rejected')),
   vault_path          TEXT,            -- Legacy local path retained only during cloud migration

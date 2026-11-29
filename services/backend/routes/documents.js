@@ -240,7 +240,7 @@ router.post('/', async (req, res) => {
     }
 
     const normalizedCategory = typeof category === 'string' ? category.trim() : '';
-    const allowedCategories = new Set(['GST', 'IncomeTax', 'Form16', 'BankStatement', 'Notice', 'TDS', 'Audit', 'General', 'Extracted']);
+    const allowedCategories = new Set(['GST', 'IncomeTax', 'ITR1', 'ITR2', 'Form16', 'BankStatement', 'Notice', 'TDS', 'Audit', 'General', 'Extracted']);
     if (!allowedCategories.has(normalizedCategory)) {
       return res.status(400).json({ success: false, message: 'Document category is invalid.' });
     }
@@ -513,7 +513,7 @@ router.patch('/:id', async (req, res) => {
   try {
     if (!isConnected || !supabase) return res.status(503).json({ success: false, message: 'Cloud document storage is unavailable.' });
     const { fileName, category, assessmentYear } = req.body || {};
-    const allowedCategories = new Set(['GST', 'IncomeTax', 'Form16', 'BankStatement', 'Notice', 'TDS', 'Audit', 'General', 'Extracted', 'Generated']);
+    const allowedCategories = new Set(['GST', 'IncomeTax', 'ITR1', 'ITR2', 'Form16', 'BankStatement', 'Notice', 'TDS', 'Audit', 'General', 'Extracted', 'Generated']);
     if (fileName !== undefined && (typeof fileName !== 'string' || !fileName.trim())) {
       return res.status(400).json({ success: false, message: 'A valid file name is required.' });
     }
