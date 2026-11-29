@@ -4,12 +4,10 @@ export const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct',
 export const MONTH_FULL = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 export const WD = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 
-export const NOW = new Date(2026, 8, 19, 10, 30);
-const START = Date.now();
-export const vnow = () => new Date(NOW.getTime() + (Date.now() - START));
+export const vnow = () => new Date();
 
 export const D = (y: number, m: number, d: number, h = 0, mi = 0) => new Date(y, m - 1, d, h, mi);
-export const ago = (minutes: number) => new Date(NOW.getTime() - minutes * 60000);
+export const ago = (minutes: number) => new Date(Date.now() - minutes * 60000);
 const pad = (n: number) => String(n).padStart(2, '0');
 
 export const fDate = (d: Date) => `${pad(d.getDate())} ${MON[d.getMonth()]} ${d.getFullYear()}`;

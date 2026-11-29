@@ -6,6 +6,7 @@ import {
   DOCS, FILES, TPL, REMINDERS, TASKS, BILLS, CHECKS, seedThreads, INITIAL_LOG,
 } from '../data/seed';
 import { vnow, ago } from '../lib/format';
+import { currentCalendarPeriod } from '../lib/assessmentYear';
 import { nextTaskFor, pendingBill, missing } from '../lib/domain';
 import { apiGetMe, fetchClients, fetchDocuments, fetchWhatsAppMessages, fetchComplianceTasks, type AuthUser } from '../lib/api';
 
@@ -168,7 +169,7 @@ const initialState: AppState = {
     review: { documentId: '', clientId: '', fileName: '', category: '', extractedData: {} },
     fs: { open: new Set(), sel: null, q: '' },
     dl: { open: new Set() },
-    gen: { client: '', period: '2026-08', types: new Set(['gstr3b', 'recon', 'reg']) },
+    gen: { client: '', period: currentCalendarPeriod(), types: new Set(['gstr3b', 'recon', 'reg']) },
   },
 };
 

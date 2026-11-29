@@ -1,6 +1,5 @@
 const contracts = require('../../../packages/extraction-contracts/contracts.json');
-const officialManifest = require('../../../packages/extraction-contracts/official_itr_ay2025_fields.json');
-const { ASSESSMENT_YEAR, validateFilingData } = require('./filingWorkflow');
+const { ASSESSMENT_YEAR, getOfficialManifest, validateFilingData } = require('./filingWorkflow');
 
 const EXTRACTION_SCHEMAS = contracts.categories;
 const SUPPORTED_EXTRACTION_CATEGORIES = Object.freeze(Object.keys(EXTRACTION_SCHEMAS));
@@ -38,13 +37,13 @@ function promptShape(schema) {
   return null;
 }
 
-function getExtractionPrompt(category) {
+function getExtractionPrompt(category, assessmentYear = ASSESSMENT_YEAR) {
   const norm = normalizeCategory(category);
   const schema = getSchema(norm);
   if (!schema) throw new Error(`The extraction category "${category}" is not supported yet.`);
   const accuracyInstruction = 'Return {"data": <the object shape above>, "accuracy_score": <number from 0 to 1>, "field_confidence": {"canonical_field_name": <number from 0 to 1>}, "field_evidence": {"canonical_field_name": {"page": <positive integer>, "quote": <short visible source text>}}}.';
   const officialGuide = ['ITR1', 'ITR2', 'IncomeTax'].includes(norm)
-    ? `\n\nOFFICIAL AY 2025-26 FIELD GUIDE: Put visible official return values under official_sections using these paths and types. Preserve nested structure and array rows; do not invent missing values.\n${(officialManifest.forms[norm === 'IncomeTax' ? 'ITR1' : norm]?.fields || []).map(field => `${field.path}: ${field.type}`).join('\n')}`
+    ? `\n\nOFFICIAL AY ${assessmentYear} FIELD GUIDE: Put visible official return values under official_sections using these paths and types. Preserve nested structure and array rows; do not invent missing values.\n${(getOfficialManifest(assessmentYear).forms[norm === 'IncomeTax' ? 'ITR1' : norm]?.fields || []).map(field => `${field.path}: ${field.type}`).join('\n')}`
     : '';
   return `Extract the visible information from this document. ${accuracyInstruction}\n${JSON.stringify(promptShape(schema), null, 2)}\n\nRules: preserve names, identifiers, dates, and amounts as shown; do not calculate, infer, normalize, or invent missing values. Use null for unreadable or absent scalar values and empty arrays/objects when no entries are present. Represent amounts and counts as JSON numbers without separators, and identifiers such as PAN, GSTIN, IFSC, invoice numbers, and HSN codes as strings to preserve leading zeroes. Use YYYY-MM-DD dates only when the full date is unambiguous; otherwise preserve the visible date text. Put each line item in line_items with its visible description and values. Confidence must reflect uncertainty in reading the source, not tax correctness.${officialGuide}`;
 }
@@ -62,18 +61,18 @@ function getCategoryUserPrompt(category, { assessmentYear = ASSESSMENT_YEAR, cli
       `DEDUCTIONS (as printed): ded_80c, ded_80ccd_1b, ded_80d, ded_80g, ded_80tta_ttb, ded_other\n` +
       `TAX (as printed): tax_payable, tds_total, tcs_total, advance_tax, self_assessment_tax, total_taxes_paid, refund_amount, tax_due_amount\n` +
       `BANK: refund_bank_name, refund_bank_ifsc, refund_bank_account_last4\n` +
-      `OFFICIAL SECTIONS: also return official_sections as an object keyed by the visible AY 2025-26 ITR schedule/section name. Preserve visible values and nested rows; use null for unreadable values and do not calculate totals.\n` +
+      `OFFICIAL SECTIONS: also return official_sections as an object keyed by the visible AY ${assessmentYear} ITR schedule/section name. Preserve visible values and nested rows; use null for unreadable values and do not calculate totals.\n` +
       `LINE ITEMS: employers (name, tan, gross_salary, tds), tds_entries (deductor_name, deductor_tan, amount_paid, tds_deducted), bank_accounts (bank_name, ifsc, account_last4)\n\n` +
       `For an ITR-1 return mark the ITR-2 ONLY fields as status "missing".\n\n` +
-      getExtractionPrompt(norm);
+      getExtractionPrompt(norm, assessmentYear);
   }
   if (norm === 'Form16') {
     return `Document type: Form 16 Assessment year expected: ${assessmentYear}\n` +
       `Return: employer_name, employer_tan, employer_pan, employee_name, employee_pan, financial_year, assessment_year, certificate_number, gross_salary, allowances_exempt_u_s_10, standard_deduction, professional_tax, income_from_salary, ded_80c, ded_80ccd_1b, ded_80d, other_chapter_vi_a_total, total_taxable_income, tax_on_total_income, rebate_87a, health_and_education_cess, total_tax_payable, tds_deducted_total, quarterly_tds (quarter, receipt_number, amount_paid, tds_deducted, deposited).\n` +
       `If Part A and Part B are both present, read both. If only one is present, mark the other part's fields missing and add a warning.\n\n` +
-      getExtractionPrompt(norm);
+      getExtractionPrompt(norm, assessmentYear);
   }
-  return getExtractionPrompt(norm);
+  return getExtractionPrompt(norm, ASSESSMENT_YEAR);
 }
 
 function parseBoundedJsonObject(rawText) {

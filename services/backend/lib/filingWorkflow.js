@@ -1,18 +1,36 @@
 const contracts = require('../../../packages/extraction-contracts/contracts.json');
-const officialManifest = require('../../../packages/extraction-contracts/official_itr_ay2025_fields.json');
+const officialManifests = [
+  require('../../../packages/extraction-contracts/official_itr_ay2025_fields.json'),
+  require('../../../packages/extraction-contracts/official_itr_ay2026_fields.json'),
+].reduce((byYear, manifest) => ({ ...byYear, [manifest.assessmentYear]: manifest }), {});
 
-const ASSESSMENT_YEAR = '2025-26';
+const SUPPORTED_ASSESSMENT_YEARS = Object.freeze(Object.keys(officialManifests).sort());
+const ASSESSMENT_YEAR = SUPPORTED_ASSESSMENT_YEARS.at(-1);
+
+function getOfficialManifest(assessmentYear = ASSESSMENT_YEAR) {
+  const year = normalizeAssessmentYear(assessmentYear);
+  const manifest = officialManifests[year];
+  if (!manifest) throw new Error(`Supported assessment years are ${SUPPORTED_ASSESSMENT_YEARS.join(', ')}.`);
+  return manifest;
+}
+
+function getFilingSchemaVersion(formCode, assessmentYear = ASSESSMENT_YEAR) {
+  const year = assertSupportedAssessmentYear(assessmentYear);
+  const category = formCode === 'ITR-1' ? 'ITR1' : formCode === 'ITR-2' ? 'ITR2' : formCode;
+  if (!getOfficialManifest(year).forms[category]) throw new Error(`Unsupported filing form: ${formCode}`);
+  return `${category.toLowerCase()}-ay${year.slice(0, 4)}-v1.2`;
+}
 
 const OFFICIAL_SCHEDULES = Object.freeze(Object.fromEntries(
-  Object.entries(officialManifest.forms).map(([form, definition]) => [
+  Object.entries(getOfficialManifest().forms).map(([form, definition]) => [
     form,
     [...new Set(definition.fields.map(field => field.path.split('.')[0]))],
   ]),
 ));
 
-function buildOfficialFieldTree(formCode) {
+function buildOfficialFieldTree(formCode, manifest = getOfficialManifest()) {
   const tree = { children: Object.create(null) };
-  for (const field of officialManifest.forms[formCode]?.fields || []) {
+  for (const field of manifest.forms[formCode]?.fields || []) {
     let node = tree;
     for (const segment of field.path.split('.')) {
       const isArray = segment.endsWith('[]');
@@ -26,9 +44,9 @@ function buildOfficialFieldTree(formCode) {
   return tree;
 }
 
-const OFFICIAL_FIELD_TREES = Object.freeze(Object.fromEntries(
-  Object.keys(officialManifest.forms).map(form => [form, buildOfficialFieldTree(form)]),
-));
+function buildOfficialFieldTreeForManifest(manifest, formCode) {
+  return buildOfficialFieldTree(formCode, manifest);
+}
 
 const UPLOAD_PURPOSES = Object.freeze([
   { code: 'FORM16', label: 'Form 16', extractionCategory: 'Form16' },
@@ -89,32 +107,33 @@ function normalizeAssessmentYear(value) {
 
 function assertSupportedAssessmentYear(value) {
   const year = normalizeAssessmentYear(value);
-  if (year !== ASSESSMENT_YEAR) throw new Error(`Only AY ${ASSESSMENT_YEAR} is currently supported.`);
+  if (!SUPPORTED_ASSESSMENT_YEARS.includes(year)) throw new Error(`Supported assessment years are ${SUPPORTED_ASSESSMENT_YEARS.join(', ')}.`);
   return year;
 }
 
 function formFieldRegistry(formCode, assessmentYear = ASSESSMENT_YEAR) {
-  assertSupportedAssessmentYear(assessmentYear);
+  const year = assertSupportedAssessmentYear(assessmentYear);
+  const manifest = getOfficialManifest(year);
   const category = formCode === 'ITR-1' ? 'ITR1' : formCode === 'ITR-2' ? 'ITR2' : formCode;
   const schema = contracts.categories[category];
   if (!schema) throw new Error(`Unsupported filing form: ${formCode}`);
   const fields = Object.entries(schema.properties || {}).filter(([key]) => key !== 'official_sections').map(([key, definition]) => ({
     formCode: category,
-    assessmentYear,
+    assessmentYear: year,
     fieldKey: key,
     canonicalKey: CANONICAL_ALIASES[key] || key,
     type: definition.type || 'string',
     required: false,
     source: 'extraction-contracts',
   }));
-  const officialFields = (officialManifest.forms[category]?.fields || []).map(field => ({
+  const officialFields = (manifest.forms[category]?.fields || []).map(field => ({
     formCode: category,
-    assessmentYear,
+    assessmentYear: year,
     fieldKey: `official_sections.${field.path}`,
     canonicalKey: `official_sections.${field.path}`,
     type: field.type,
     required: false,
-    source: 'CBDT-AY2025-26-schema-v1.2',
+    source: `CBDT-${year}-schema-v1.2`,
   }));
   return fields.concat(officialFields);
 }
@@ -165,9 +184,9 @@ function validateOfficialNode(value, node, path) {
   }
 }
 
-function validateOfficialSections(formCode, sections = {}) {
+function validateOfficialSections(formCode, sections = {}, manifest) {
   const category = formCode === 'ITR-1' ? 'ITR1' : formCode === 'ITR-2' ? 'ITR2' : formCode;
-  const tree = OFFICIAL_FIELD_TREES[category];
+  const tree = buildOfficialFieldTreeForManifest(manifest, category);
   if (!tree) throw new Error(`Unsupported filing form: ${formCode}`);
   if (!sections || typeof sections !== 'object' || Array.isArray(sections)) {
     throw new Error('official_sections must be an object when provided.');
@@ -181,7 +200,8 @@ function validateOfficialSections(formCode, sections = {}) {
 
 function validateFilingData(formCode, assessmentYear, data = {}) {
   const category = formCode === 'ITR-1' ? 'ITR1' : formCode === 'ITR-2' ? 'ITR2' : formCode;
-  assertSupportedAssessmentYear(assessmentYear);
+  const year = assertSupportedAssessmentYear(assessmentYear);
+  const manifest = getOfficialManifest(year);
   const schema = contracts.categories[category];
   if (!schema) throw new Error(`Unsupported filing form: ${formCode}`);
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
@@ -194,7 +214,7 @@ function validateFilingData(formCode, assessmentYear, data = {}) {
   if (data.official_sections !== undefined && (!data.official_sections || typeof data.official_sections !== 'object' || Array.isArray(data.official_sections))) {
     throw new Error('official_sections must be an object when provided.');
   }
-  if (data.official_sections !== undefined) validateOfficialSections(category, data.official_sections);
+  if (data.official_sections !== undefined) validateOfficialSections(category, data.official_sections, manifest);
   return data;
 }
 
@@ -205,6 +225,9 @@ function validatePurposeHeaders(code, customText, assessmentYear) {
 
 module.exports = {
   ASSESSMENT_YEAR,
+  SUPPORTED_ASSESSMENT_YEARS,
+  getOfficialManifest,
+  getFilingSchemaVersion,
   OFFICIAL_SCHEDULES,
   UPLOAD_PURPOSES,
   normalizePurpose,

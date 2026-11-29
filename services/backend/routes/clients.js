@@ -10,6 +10,7 @@ const { createClientPortalInvite, getOrCreateClientPortalInvite, getClientPortal
 const telegramRouter = require('./telegram');
 const { getStorageBucket, isOwnedDocumentObject } = require('../lib/documentStorage');
 const { isClientAccount } = require('../lib/accountRoles');
+const { isoDateTimeOffset } = require('../lib/dateDefaults');
 
 function addCloudDocumentToTree(entries, document) {
   const createdAt = new Date(document.created_at);
@@ -115,7 +116,7 @@ let fallbackClients = [
     phone: '+919820011223', email: 'accounts@reliablemotors.com',
     status: 'Active', assigned_ca: 'CA Rajesh Kumar',
     filing_status: 'Pending (GSTR-3B)', total_docs: 3, total_ai_calls: 7,
-    created_at: '2026-09-01T10:00:00Z'
+    created_at: isoDateTimeOffset(-90, 2)
   },
   {
     id: '22222222-2222-2222-2222-222222222222',
@@ -124,7 +125,7 @@ let fallbackClients = [
     phone: '+919930044556', email: 'ananya.roy@medclinic.in',
     status: 'Active', assigned_ca: 'CA Priya Sharma',
     filing_status: 'Docs Collected', total_docs: 2, total_ai_calls: 3,
-    created_at: '2026-09-05T09:00:00Z'
+    created_at: isoDateTimeOffset(-86, 1)
   },
   {
     id: '33333333-3333-3333-3333-333333333333',
@@ -133,7 +134,7 @@ let fallbackClients = [
     phone: '+919819988776', email: 'finance@apexlogistics.in',
     status: 'Active', assigned_ca: 'CA Rajesh Kumar',
     filing_status: 'Filed (Q2)', total_docs: 5, total_ai_calls: 12,
-    created_at: '2026-09-10T11:00:00Z'
+    created_at: isoDateTimeOffset(-81, 3)
   }
 ];
 

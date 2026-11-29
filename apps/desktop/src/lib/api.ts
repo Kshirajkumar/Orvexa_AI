@@ -11,6 +11,7 @@ import {
   validateOpenRouterExtractionFile,
 } from './openRouter';
 import { hasOpenRouterApiKey } from './secureCredentials';
+import { CURRENT_SUPPORTED_ASSESSMENT_YEAR } from './assessmentYear';
 
 // ─── AI Provider Resolution ──────────────────────────────────────────────────
 // Single source of truth: always prefer a saved Credential-Manager key over
@@ -1187,7 +1188,7 @@ export async function fetchFilingForms(): Promise<FilingFormDefinition[]> {
   return response.data;
 }
 
-export async function fetchFilingFields(form: 'ITR1' | 'ITR2', assessmentYear = '2025-26'): Promise<FilingFieldDefinition[]> {
+export async function fetchFilingFields(form: 'ITR1' | 'ITR2', assessmentYear = CURRENT_SUPPORTED_ASSESSMENT_YEAR): Promise<FilingFieldDefinition[]> {
   const response = await authRequest<{ success: boolean; data?: FilingFieldDefinition[] }>(
     `${API_BASE_URL}/filing/fields?form=${encodeURIComponent(form)}&assessmentYear=${encodeURIComponent(assessmentYear)}`,
     { headers: authHeaders() },
@@ -1203,7 +1204,7 @@ export async function fetchPendingPortalFilingDocuments(): Promise<PortalPending
   return response.data;
 }
 
-export async function createFilingCase(clientId: string, formCode: 'ITR1' | 'ITR2', assessmentYear = '2025-26'): Promise<FilingCase> {
+export async function createFilingCase(clientId: string, formCode: 'ITR1' | 'ITR2', assessmentYear = CURRENT_SUPPORTED_ASSESSMENT_YEAR): Promise<FilingCase> {
   const response = await authRequest<{ success: boolean; data?: FilingCase; message?: string }>(
     `${API_BASE_URL}/filing/cases`,
     { method: 'POST', headers: authHeaders(), body: JSON.stringify({ clientId, formCode, assessmentYear }) },

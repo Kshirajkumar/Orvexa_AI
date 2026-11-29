@@ -20,12 +20,16 @@ CREATE TABLE IF NOT EXISTS public.filing_field_definitions (
   form_definition_id UUID NOT NULL REFERENCES public.filing_form_definitions(id) ON DELETE CASCADE,
   field_key TEXT NOT NULL,
   canonical_key TEXT NOT NULL,
-  field_type TEXT NOT NULL CHECK (field_type IN ('string', 'number', 'boolean', 'object', 'array')),
+  field_type TEXT NOT NULL CHECK (field_type IN ('string', 'integer', 'number', 'boolean', 'object', 'array', 'any')),
   required BOOLEAN NOT NULL DEFAULT FALSE,
   applicability JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (form_definition_id, field_key)
 );
+
+ALTER TABLE public.filing_field_definitions DROP CONSTRAINT IF EXISTS filing_field_definitions_field_type_check;
+ALTER TABLE public.filing_field_definitions ADD CONSTRAINT filing_field_definitions_field_type_check
+  CHECK (field_type IN ('string', 'integer', 'number', 'boolean', 'object', 'array', 'any'));
 
 CREATE TABLE IF NOT EXISTS public.filing_cases (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

@@ -9,37 +9,38 @@ const { supabase, isConnected } = require('../db/supabase');
 const { getOwnedClientIds, assertOwnedClient } = require('../lib/ownership');
 const { getSupabaseConfigurationMessage } = require('../lib/supabaseErrors');
 const { validateTaskPatch } = require('../lib/deadlinePatch');
+const { isoDateOffset } = require('../lib/dateDefaults');
 
 // --- In-Memory Fallback ---
 let fallbackTasks = [
   {
     id: 'task-001', client_id: '11111111-1111-1111-1111-111111111111',
     client_name: 'Reliable Motors Pvt Ltd', form_type: 'GSTR-3B',
-    due_date: '2026-10-20', status: 'Pending', progress: 75,
+    due_date: isoDateOffset(7), status: 'Pending', progress: 75,
     assigned_to: 'CA Rajesh Kumar', notes: 'Missing 2 purchase invoices'
   },
   {
     id: 'task-002', client_id: '22222222-2222-2222-2222-222222222222',
     client_name: 'Dr. Ananya Roy', form_type: 'ITR-3',
-    due_date: '2026-10-31', status: 'Docs Received', progress: 90,
+    due_date: isoDateOffset(14), status: 'Docs Received', progress: 90,
     assigned_to: 'CA Priya Sharma', notes: 'Form 16 verified, bank stmt pending'
   },
   {
     id: 'task-003', client_id: '33333333-3333-3333-3333-333333333333',
     client_name: 'Apex Logistics LLP', form_type: 'GSTR-1',
-    due_date: '2026-10-11', status: 'Filed', progress: 100,
+    due_date: isoDateOffset(-7), status: 'Filed', progress: 100,
     assigned_to: 'CA Rajesh Kumar', notes: 'Filed on time'
   },
   {
     id: 'task-004', client_id: '11111111-1111-1111-1111-111111111111',
     client_name: 'Reliable Motors Pvt Ltd', form_type: 'GSTR-1',
-    due_date: '2026-10-11', status: 'Filed', progress: 100,
+    due_date: isoDateOffset(-7), status: 'Filed', progress: 100,
     assigned_to: 'CA Rajesh Kumar', notes: 'Filed on time'
   },
   {
     id: 'task-005', client_id: '33333333-3333-3333-3333-333333333333',
     client_name: 'Apex Logistics LLP', form_type: 'TDS-26Q',
-    due_date: '2026-10-31', status: 'In Progress', progress: 60,
+    due_date: isoDateOffset(21), status: 'In Progress', progress: 60,
     assigned_to: 'CA Rajesh Kumar', notes: 'Q2 TDS return preparation in progress'
   }
 ];

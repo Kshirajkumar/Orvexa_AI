@@ -186,8 +186,8 @@ export function TemplatesPanel({
                 {([
                   ['{name}', 'Client Name', 'Replaced with client first name (e.g. Rajesh)'],
                   ['{portalLink}', 'Portal / Website Link', 'Client portal website or private link'],
-                  ['{period}', 'Filing Period', 'Filing period (e.g. August 2026)'],
-                  ['{due}', 'Due Date', 'Upcoming deadline date (e.g. 20 Sep 2026)'],
+                  ['{period}', 'Filing Period', 'Filing period (filled automatically)'],
+                  ['{due}', 'Due Date', 'Upcoming deadline date (filled automatically)'],
                   ['{doc}', 'Document Name', 'Requested document (e.g. bank statement)'],
                   ['{filing}', 'Filing Type', 'Form or filing type (e.g. GSTR-3B, ITR-1)'],
                 ] as const).map(([token, label, desc]) => (

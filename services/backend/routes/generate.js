@@ -18,6 +18,7 @@ const { saveGeneratedDocument } = require('../lib/documentStorage');
 const { getGeminiConfig } = require('../lib/aiProvider');
 const { TAXFLOW_SYSTEM_PROMPT } = require('../lib/systemPrompt');
 const { assertOwnedClient } = require('../lib/ownership');
+const { ASSESSMENT_YEAR } = require('../lib/filingWorkflow');
 
 /**
  * POST /api/v1/generate/notice-response
@@ -26,7 +27,7 @@ const { assertOwnedClient } = require('../lib/ownership');
  */
 router.post('/notice-response', async (req, res) => {
   const startTime = Date.now();
-  const { clientId, noticeText, section, assessmentYear } = req.body;
+  const { clientId, noticeText, section, assessmentYear = ASSESSMENT_YEAR } = req.body;
 
   if (!clientId || !noticeText) {
     return res.status(400).json({ success: false, message: 'clientId and noticeText are required' });
@@ -67,7 +68,7 @@ CLIENT DETAILS:
 - Name: ${client.name}
 - PAN: ${client.pan || 'N/A'}
 - Entity Type: ${client.entity_type || 'N/A'}
-- Assessment Year: ${assessmentYear || '2025-26'}
+- Assessment Year: ${assessmentYear}
 - Section Under Notice: ${section || 'Not specified'}
 
 NOTICE CONTENT:
@@ -111,7 +112,7 @@ Draft the response letter in formal English, including:
       category: 'Generated',
       content: Buffer.from(draftText, 'utf8'),
       mimeType: 'text/plain',
-      assessmentYear: assessmentYear || '2025-26'
+      assessmentYear
     });
 
     // Log AI usage to Supabase
@@ -134,7 +135,7 @@ Draft the response letter in formal English, including:
       success: true,
       data: {
         clientId, clientName: client.name, section,
-        assessmentYear: assessmentYear || '2025-26',
+        assessmentYear,
         draftText,
         documentId: savedDocument.id,
         generatedAt: new Date().toISOString(),
@@ -153,7 +154,7 @@ Draft the response letter in formal English, including:
  * Generate a tax computation summary from client's verified extraction data
  */
 router.post('/computation-sheet', async (req, res) => {
-  const { clientId, assessmentYear } = req.body;
+  const { clientId, assessmentYear = ASSESSMENT_YEAR } = req.body;
   if (!clientId) return res.status(400).json({ success: false, message: 'clientId is required' });
 
   try {
@@ -181,16 +182,16 @@ router.post('/computation-sheet', async (req, res) => {
       if (docs) extractedDocs = docs;
     }
 
-    const sheet = generateComputationSheet(clientData, extractedDocs, assessmentYear || '2026-27');
+    const sheet = generateComputationSheet(clientData, extractedDocs, assessmentYear || ASSESSMENT_YEAR);
     const savedDocument = await saveGeneratedDocument({
       userId: req.user.id,
       clientId,
       clientName: clientData.name,
-      fileName: `computation_sheet_${assessmentYear || '2026-27'}.txt`,
+      fileName: `computation_sheet_${assessmentYear || ASSESSMENT_YEAR}.txt`,
       category: 'Generated',
       content: Buffer.from(sheet, 'utf8'),
       mimeType: 'text/plain',
-      assessmentYear: assessmentYear || '2026-27'
+      assessmentYear: assessmentYear || ASSESSMENT_YEAR
     });
 
     {
@@ -212,13 +213,13 @@ router.post('/computation-sheet', async (req, res) => {
 function getFallbackNoticeDraft(client, section, ay) {
   return `
 DRAFT RESPONSE TO INCOME TAX NOTICE
-Section: ${section || '143(1)'} | AY: ${ay || '2025-26'}
+Section: ${section || '143(1)'} | AY: ${ay || ASSESSMENT_YEAR}
 
 To,
 The Assessing Officer,
 Income Tax Department
 
-Subject: Response to Notice u/s ${section || '143(1)'} for AY ${ay || '2025-26'} — ${client.name} (PAN: ${client.pan || 'N/A'})
+Subject: Response to Notice u/s ${section || '143(1)'} for AY ${ay || ASSESSMENT_YEAR} — ${client.name} (PAN: ${client.pan || 'N/A'})
 
 Respected Sir/Madam,
 

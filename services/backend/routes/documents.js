@@ -10,6 +10,8 @@ const { getOwnedClientIds, assertOwnedClient } = require('../lib/ownership');
 const { getSupabaseConfigurationMessage } = require('../lib/supabaseErrors');
 const { validateExtractionData } = require('../lib/extractionSchema');
 const { buildExtractionEnvelope, diffFields } = require('../lib/extractionVersioning');
+const { ASSESSMENT_YEAR } = require('../lib/filingWorkflow');
+const { isoDateOffset, isoDateTimeOffset } = require('../lib/dateDefaults');
 const {
   deleteDocument,
   downloadDocument,
@@ -63,16 +65,16 @@ let fallbackDocuments = [
     id: 'doc-101',
     client_id: '11111111-1111-1111-1111-111111111111',
     client_name: 'Reliable Motors Pvt Ltd',
-    file_name: 'GST_Invoice_Sep_2026.pdf',
+    file_name: `GST_Invoice_${isoDateOffset(-60).slice(0, 7)}.pdf`,
     file_type: 'PDF', file_size_kb: 420,
     category: 'GST', source: 'WhatsApp', status: 'Extracted',
-    assessment_year: '2026-27', confidence_score: 96,
+    assessment_year: ASSESSMENT_YEAR, confidence_score: 96,
     extracted_data: {
-      invoice_number: 'INV-2026-889', vendor_name: 'Mahindra Auto Parts',
+      invoice_number: `INV-${new Date().getUTCFullYear()}-889`, vendor_name: 'Mahindra Auto Parts',
       vendor_gstin: '27AAACM1122K1Z9', taxable_value: 450000,
-      gst_amount: 81000, total_amount: 531000, invoice_date: '2026-09-28'
+      gst_amount: 81000, total_amount: 531000, invoice_date: isoDateOffset(-62)
     },
-    created_at: '2026-10-08T10:30:00Z'
+    created_at: isoDateTimeOffset(-52, 2)
   }
 ];
 
@@ -293,7 +295,7 @@ router.post('/', async (req, res) => {
       storage_object_path: uploadedObject.objectKey,
       file_sha256: sha256(buffer),
       mime_type: mimeType,
-      assessment_year: typeof assessmentYear === 'string' ? assessmentYear.slice(0, 10) : '2026-27',
+      assessment_year: typeof assessmentYear === 'string' ? assessmentYear.slice(0, 10) : ASSESSMENT_YEAR,
       created_at: createdAt.toISOString()
     };
     const { data, error } = await supabase.rpc('create_document_metadata_if_client_active', {

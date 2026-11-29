@@ -3,6 +3,7 @@ import { Icon } from '../components/Icon';
 import { useAppState, useDispatch } from '../state/store';
 import { calc } from '../lib/domain';
 import { sum } from '../lib/format';
+import { recentCalendarPeriods } from '../lib/assessmentYear';
 import { fetchFilingTypes, FilingType } from '../lib/api';
 
 interface Output { type: string; state: 'run' | 'done'; content: string }
@@ -89,6 +90,7 @@ export function GeneratePage() {
   const availableTypeIds = new Set(generatorTypes.map(type => type.id));
   const selectedTypeIds = new Set(Array.from(s.ui.gen.types).filter(type => availableTypeIds.has(type)));
   const clientServices = c.svc.map(normalize);
+  const periods = recentCalendarPeriods();
 
   function isRecommended(type: GeneratorType) {
     const filing = type.filing;
@@ -151,8 +153,7 @@ export function GeneratePage() {
               <div className="mrow">
                 <label className="f">Period</label>
                 <select className="sel" value={s.ui.gen.period} onChange={(e) => dispatch({ type: 'GEN_PERIOD', period: e.target.value })}>
-                  <option value="2026-09">September 2026</option>
-                  <option value="2026-08">August 2026</option>
+                  {periods.map(period => <option key={period.value} value={period.value}>{period.label}</option>)}
                 </select>
               </div>
             </div>

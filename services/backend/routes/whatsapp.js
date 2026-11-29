@@ -13,11 +13,13 @@
 
 const express = require('express');
 const router = express.Router();
+const { ASSESSMENT_YEAR } = require('../lib/filingWorkflow');
 const { supabase, isConnected } = require('../db/supabase');
 const { requireAuth } = require('../middleware/requireAuth');
 const { getOwnedClientIds } = require('../lib/ownership');
 const { getSupabaseConfigurationMessage } = require('../lib/supabaseErrors');
 const { verifyWhatsAppWebhookSignature } = require('../lib/whatsappWebhookSecurity');
+const { isoDateTimeOffset } = require('../lib/dateDefaults');
 
 const WA_ACCESS_TOKEN = process.env.WHATSAPP_ACCESS_TOKEN;
 const WA_PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID;
@@ -33,7 +35,7 @@ let fallbackMessages = [
     direction: 'inbound', message_type: 'document',
     body: 'Hi CA Sir, please find September GST invoice attached.',
     status: 'processed',
-    created_at: '2026-10-08T10:29:45Z'
+    created_at: isoDateTimeOffset(-52, 2)
   },
   {
     id: 'msg-002',
@@ -41,7 +43,7 @@ let fallbackMessages = [
     sender_phone: 'TaxFlow Bot', sender_name: 'TaxFlow AI Assistant',
     direction: 'outbound', message_type: 'text',
     body: 'Please upload sensitive documents through your secure client portal.',
-    status: 'sent', created_at: '2026-10-08T10:29:52Z'
+    status: 'sent', created_at: isoDateTimeOffset(-52, 2)
   },
   {
     id: 'msg-003',
@@ -49,15 +51,15 @@ let fallbackMessages = [
     sender_phone: '+919930044556', sender_name: 'Dr. Ananya Roy',
     direction: 'inbound', message_type: 'text',
     body: 'Hello, can you tell me the last date for ITR filing?',
-    status: 'received', created_at: '2026-10-09T08:15:00Z'
+    status: 'received', created_at: isoDateTimeOffset(-51, 3)
   },
   {
     id: 'msg-004',
     client_id: '22222222-2222-2222-2222-222222222222',
     sender_phone: 'TaxFlow Bot', sender_name: 'TaxFlow AI Assistant',
     direction: 'outbound', message_type: 'text',
-    body: '📅 The due date for ITR-3 filing for AY 2026-27 is *October 31, 2026*. Please ensure all documents (Form 16, bank statements) are submitted to us before October 25. Need help?',
-    status: 'sent', created_at: '2026-10-09T08:15:07Z'
+    body: `📅 The due date for ITR-3 filing for AY ${ASSESSMENT_YEAR} is configured in the practice deadline. Please ensure all documents are submitted before the configured deadline. Need help?`,
+    status: 'sent', created_at: isoDateTimeOffset(-51, 3)
   }
 ];
 
@@ -288,7 +290,7 @@ function buildAutoReply(msgType, bodyText, clientName) {
 
   const lowerBody = bodyText.toLowerCase();
   if (lowerBody.includes('deadline') || lowerBody.includes('due date') || lowerBody.includes('last date')) {
-    return `${greeting}📅 Please check with your CA for your specific filing deadlines. General deadlines:\n• GSTR-3B: 20th of each month\n• GSTR-1: 11th of each month\n• ITR: 31 October 2026\nFor more info, reply or call us.`;
+    return `${greeting}📅 Please check with your CA for your specific filing deadlines. General deadlines:\n• GSTR-3B: 20th of each month\n• GSTR-1: 11th of each month\n• ITR: use the configured deadline for the current assessment year\nFor more info, reply or call us.`;
   }
   if (lowerBody.includes('invoice') || lowerBody.includes('gst') || lowerBody.includes('bill')) {
     return `${greeting}📄 Please attach your invoice/bill image or PDF and we'll process it for you right away!`;

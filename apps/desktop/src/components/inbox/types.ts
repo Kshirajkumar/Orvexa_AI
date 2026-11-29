@@ -1,5 +1,6 @@
 import { inviteClientToPortal, type ClientPortalAccess, type MessageTemplate, type TelegramMessageSchedule } from '../../lib/api';
 import { dayDiff, fDate, vnow } from '../../lib/format';
+import { currentCalendarPeriod } from '../../lib/assessmentYear';
 
 export const TELEGRAM_MIGRATION_COMMAND = 'Set-Location .\\services\\backend; npm run migrate:telegram';
 export const TELEGRAM_EDIT_WINDOW_MS = 48 * 60 * 60 * 1000;
@@ -127,10 +128,13 @@ export function formatEditTimeLeft(createdAt: string): string {
 
 export function fillTpl(body: string, name: string, portalLink?: string) {
   const link = portalLink || 'https://orvvexa.vercel.app/portal';
+  const now = new Date();
+  const nextDue = new Date(now.getFullYear(), now.getMonth() + 1, 20);
+  const due = new Intl.DateTimeFormat(undefined, { day: '2-digit', month: 'short', year: 'numeric' }).format(nextDue);
   return body.replace(/\{(\w+)\}/g, (_, k) => {
     if (k === 'name') return name;
-    if (k === 'period') return 'August 2026';
-    if (k === 'due') return '20 Sep 2026';
+    if (k === 'period') return new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' }).format(new Date(`${currentCalendarPeriod()}-01T00:00:00`));
+    if (k === 'due') return due;
     if (k === 'filing') return 'GSTR-3B';
     if (k === 'doc') return 'bank statement';
     if (k === 'portalLink' || k === 'websiteLink' || k === 'link') return link;

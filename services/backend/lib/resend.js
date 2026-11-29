@@ -339,7 +339,7 @@ function renderEmailVerificationCode({ code, expiresInMinutes = 10 }) {
               <td style="padding:20px 32px;background:#fbfcfe;border-top:1px solid #edf1f6;color:#8390a6;font-size:12px;line-height:1.6;text-align:center;">Secure workflows. Simplified tax practice.</td>
             </tr>
           </table>
-          <p style="margin:18px 16px 0;color:#9aa7ba;font-size:11px;line-height:1.6;text-align:center;">&#169; 2026 Orvexa &middot; Automated account notification</p>
+          <p style="margin:18px 16px 0;color:#9aa7ba;font-size:11px;line-height:1.6;text-align:center;">&#169; ${new Date().getUTCFullYear()} Orvexa &middot; Automated account notification</p>
         </td>
       </tr>
     </table>

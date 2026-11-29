@@ -9,11 +9,13 @@ const {
   formFieldRegistry,
   canonicalizeFilingData,
   validateFilingData,
+  SUPPORTED_ASSESSMENT_YEARS,
 } = require('../lib/filingWorkflow');
 const { validateExtractionData } = require('../lib/extractionSchema');
 
-test('uses AY 2025-26 as the filing workflow default', () => {
-  assert.equal(ASSESSMENT_YEAR, '2025-26');
+test('uses the latest official AY while retaining prior supported years', () => {
+  assert.equal(ASSESSMENT_YEAR, '2026-27');
+  assert.deepEqual(SUPPORTED_ASSESSMENT_YEARS, ['2025-26', '2026-27']);
   assert.ok(UPLOAD_PURPOSES.some(purpose => purpose.code === 'FORM16'));
 });
 
@@ -32,7 +34,7 @@ test('returns the shared extraction field registry for ITR forms', () => {
   assert.ok(fields.some(field => field.fieldKey === 'pan'));
   assert.ok(fields.some(field => field.fieldKey === 'official_sections.PersonalInfo.PAN'));
   assert.ok(fields.length > 250);
-  assert.ok(fields.every(field => field.assessmentYear === '2025-26'));
+  assert.ok(fields.every(field => field.assessmentYear === ASSESSMENT_YEAR));
 });
 
 test('canonicalizes equivalent filing field names and reports conflicts', () => {
@@ -47,7 +49,7 @@ test('validates filing data against the selected AY form contract', () => {
     pan: 'ABCDE1234F',
     official_sections: { Schedule80C: { TotalAmt: 100000 } },
   }));
-  assert.throws(() => validateFilingData('ITR1', '2024-25', {}), /Only AY 2025-26/);
+  assert.throws(() => validateFilingData('ITR1', '2024-25', {}), /Supported assessment years/);
   assert.throws(() => validateFilingData('ITR2', '2025-26', { unknown_field: 1 }), /Unsupported ITR2 field/);
   assert.throws(() => validateFilingData('ITR1', '2025-26', { official_sections: [] }), /official_sections must be an object/);
   assert.throws(() => validateFilingData('ITR1', '2025-26', { official_sections: { NotAnOfficialSection: {} } }), /Unsupported official section/);
@@ -56,11 +58,11 @@ test('validates filing data against the selected AY form contract', () => {
 
 test('applies the official leaf-field manifest to ITR extraction validation', () => {
   assert.doesNotThrow(() => validateExtractionData({
-    assessment_year: '2025-26',
+    assessment_year: '2026-27',
     official_sections: { PersonalInfo: { DOB: '1980-01-01' } },
   }, 'ITR1'));
   assert.throws(() => validateExtractionData({
-    assessment_year: '2025-26',
+    assessment_year: '2026-27',
     official_sections: { PersonalInfo: { UnknownField: 'x' } },
   }, 'ITR1'), /Unsupported official field/);
 });

@@ -10,12 +10,9 @@ const {
   assertSupportedAssessmentYear,
   canonicalizeFilingData,
   validateFilingData,
+  getOfficialManifest,
+  getFilingSchemaVersion,
 } = require('../lib/filingWorkflow');
-
-const OFFICIAL_SCHEMA_SOURCES = Object.freeze({
-  ITR1: 'https://www.incometax.gov.in/iec/foportal/sites/default/files/2026-09/ITR-1_2025_Main_V1.2.json',
-  ITR2: 'https://www.incometax.gov.in/iec/foportal/sites/default/files/2026-09/ITR-2_2025_Main_V1.2.json',
-});
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_FORM_DATA_BYTES = 5 * 1024 * 1024;
 
@@ -36,8 +33,12 @@ router.get('/forms', (_req, res) => {
     success: true,
     source: 'registry',
     data: [
-      { formCode: 'ITR1', assessmentYear: ASSESSMENT_YEAR, schemaVersion: 'itr1-ay2025-v1.2', sourceUrl: OFFICIAL_SCHEMA_SOURCES.ITR1 },
-      { formCode: 'ITR2', assessmentYear: ASSESSMENT_YEAR, schemaVersion: 'itr2-ay2025-v1.2', sourceUrl: OFFICIAL_SCHEMA_SOURCES.ITR2 },
+      ...Object.keys(getOfficialManifest().forms).map(formCode => ({
+        formCode,
+        assessmentYear: ASSESSMENT_YEAR,
+        schemaVersion: getFilingSchemaVersion(formCode, ASSESSMENT_YEAR),
+        sourceUrl: getOfficialManifest().sources[formCode],
+      })),
     ],
   });
 });
@@ -195,7 +196,7 @@ router.post('/cases/:id/versions', async (req, res) => {
       }
     }
     const canonical = canonicalizeFilingData(formData);
-    const expectedSchema = `${filingCase.form_code.toLowerCase()}-ay2025-v1.2`;
+    const expectedSchema = getFilingSchemaVersion(filingCase.form_code, filingCase.assessment_year);
     const schema = String(schemaVersion || expectedSchema);
     if (schema !== expectedSchema) return res.status(400).json({ success: false, message: `Schema version must be ${expectedSchema}.` });
     const contentSha256 = crypto.createHash('sha256')
