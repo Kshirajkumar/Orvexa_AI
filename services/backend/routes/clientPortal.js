@@ -26,6 +26,7 @@ const {
   normalizeMimeType,
   sha256
 } = require('../lib/documentStorage');
+const { validatePurposeHeaders } = require('../lib/filingWorkflow');
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const PORTAL_INVITE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{40,64}$/;
@@ -732,7 +733,7 @@ router.get('/documents', requireClientPortalAuth, async (req, res) => {
   try {
     const { data, error } = await supabase
       .from('documents_metadata')
-      .select('id, file_name, file_type, file_size_kb, status, created_at')
+      .select('id, file_name, file_type, file_size_kb, category, upload_purpose_code, upload_purpose_text, assessment_year, status, created_at')
       .eq('client_id', req.portalClient.id)
       .eq('source', 'Portal')
       .order('created_at', { ascending: false })
@@ -780,6 +781,16 @@ router.post(
         return res.status(400).json({ success: false, message: 'The uploaded file name is invalid. Rename the file and try again.' });
       }
       const { fileType, mimeType } = validateFile(req.body, fileName, req.get('X-File-Mime-Type'));
+      let uploadPurpose;
+      try {
+        uploadPurpose = validatePurposeHeaders(
+          req.get('X-Upload-Purpose'),
+          req.get('X-Upload-Purpose-Text'),
+          req.get('X-Assessment-Year')
+        );
+      } catch (purposeError) {
+        return res.status(400).json({ success: false, message: purposeError.message });
+      }
       bucket = getStorageBucket();
       if (!bucket) {
         return res.status(503).json({ success: false, message: 'Secure file storage is not configured. Please contact the practice.' });
@@ -803,7 +814,7 @@ router.post(
         clientId: req.portalClient.id,
         year,
         month,
-        category: 'General',
+        category: uploadPurpose.purpose.extractionCategory,
         documentId,
         fileName
       });
@@ -830,7 +841,11 @@ router.post(
         file_name: fileName,
         file_type: fileType,
         file_size_kb: Number((req.body.length / 1024).toFixed(2)),
-        category: 'General',
+        category: uploadPurpose.purpose.extractionCategory,
+        upload_purpose_code: uploadPurpose.purpose.code,
+        upload_purpose_text: uploadPurpose.purpose.customText,
+        assessment_year: uploadPurpose.assessmentYear,
+        classification_status: 'labelled',
         source: 'Portal',
         status: 'Pending',
         storage_bucket: bucket,

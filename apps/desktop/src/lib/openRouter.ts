@@ -577,6 +577,7 @@ function getCategoryUserPrompt(
       `DEDUCTIONS (as printed): ded_80c, ded_80ccd_1b, ded_80d, ded_80g, ded_80tta_ttb, ded_other\n` +
       `TAX (as printed): tax_payable, tds_total, tcs_total, advance_tax, self_assessment_tax, total_taxes_paid, refund_amount, tax_due_amount\n` +
       `BANK: refund_bank_name, refund_bank_ifsc, refund_bank_account_last4\n` +
+      `OFFICIAL SECTIONS: also return official_sections as an object keyed by the visible AY 2025-26 ITR schedule/section name. Preserve visible values and nested rows; use null for unreadable values and do not calculate totals.\n` +
       `LINE ITEMS: employers (name, tan, gross_salary, tds), tds_entries (deductor_name, deductor_tan, amount_paid, tds_deducted), bank_accounts (bank_name, ifsc, account_last4)\n\n` +
       `For an ITR-1 return mark the ITR-2 ONLY fields as status "missing".\n\n` +
       extractionPrompt(norm);

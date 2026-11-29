@@ -14,7 +14,7 @@ ALTER TABLE public.documents_metadata
   DROP CONSTRAINT IF EXISTS documents_metadata_category_check;
 ALTER TABLE public.documents_metadata
   ADD CONSTRAINT documents_metadata_category_check
-  CHECK (category IN ('GST', 'IncomeTax', 'Form16', 'BankStatement', 'Notice', 'TDS', 'Audit', 'General', 'Extracted', 'Generated'));
+  CHECK (category IN ('GST', 'IncomeTax', 'ITR1', 'ITR2', 'Form16', 'BankStatement', 'Notice', 'TDS', 'Audit', 'General', 'Extracted', 'Generated'));
 
 ALTER TABLE public.documents_metadata
   ADD COLUMN IF NOT EXISTS storage_bucket TEXT,

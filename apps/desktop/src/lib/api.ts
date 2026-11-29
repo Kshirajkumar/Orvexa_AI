@@ -1103,6 +1103,176 @@ export async function verifyDocumentExtraction(documentId: string, verifiedBy = 
   }
 }
 
+export interface FilingUploadPurpose {
+  code: string;
+  label: string;
+  extractionCategory: string;
+}
+
+export interface FilingFormDefinition {
+  formCode: 'ITR1' | 'ITR2';
+  assessmentYear: string;
+  schemaVersion: string;
+  sourceUrl: string;
+}
+
+export interface FilingFieldDefinition {
+  formCode: string;
+  assessmentYear: string;
+  fieldKey: string;
+  canonicalKey: string;
+  type: string;
+  required: boolean;
+  source: string;
+}
+
+export interface PortalPendingDocument {
+  id: string;
+  client_id: string;
+  client_name: string | null;
+  file_name: string;
+  category: string;
+  source: string;
+  status: string;
+  assessment_year: string | null;
+  upload_purpose_code: string | null;
+  upload_purpose_text: string | null;
+  created_at: string;
+}
+
+export interface FilingCaseDocument {
+  filing_case_id: string;
+  document_id: string;
+  purpose_code: string;
+  required: boolean;
+  created_at: string;
+}
+
+export interface FilingDataVersionSummary {
+  id: string;
+  version_number: number;
+  status: 'draft' | 'approved' | 'rejected';
+  schema_version: string;
+  source_document_ids: string[];
+  created_by: string | null;
+  approved_by: string | null;
+  approved_at: string | null;
+  created_at: string;
+}
+
+export interface FilingCase {
+  id: string;
+  client_id: string;
+  user_id: string;
+  form_code: 'ITR1' | 'ITR2';
+  assessment_year: string;
+  status: 'collecting' | 'extracting' | 'needs_review' | 'approved' | 'rejected';
+  current_version: number | null;
+  approved_version: number | null;
+  created_at: string;
+  updated_at: string;
+  documents?: FilingCaseDocument[];
+  versions?: FilingDataVersionSummary[];
+}
+
+export async function fetchFilingUploadPurposes(): Promise<FilingUploadPurpose[]> {
+  const response = await authRequest<{ success: boolean; data?: FilingUploadPurpose[] }>(`${API_BASE_URL}/filing/upload-purposes`, { headers: authHeaders() }, true);
+  if (!response.success || !response.data) throw new Error('Could not load filing upload purposes.');
+  return response.data;
+}
+
+export async function fetchFilingForms(): Promise<FilingFormDefinition[]> {
+  const response = await authRequest<{ success: boolean; data?: FilingFormDefinition[] }>(`${API_BASE_URL}/filing/forms`, { headers: authHeaders() }, true);
+  if (!response.success || !response.data) throw new Error('Could not load filing form definitions.');
+  return response.data;
+}
+
+export async function fetchFilingFields(form: 'ITR1' | 'ITR2', assessmentYear = '2025-26'): Promise<FilingFieldDefinition[]> {
+  const response = await authRequest<{ success: boolean; data?: FilingFieldDefinition[] }>(
+    `${API_BASE_URL}/filing/fields?form=${encodeURIComponent(form)}&assessmentYear=${encodeURIComponent(assessmentYear)}`,
+    { headers: authHeaders() },
+    true,
+  );
+  if (!response.success || !response.data) throw new Error('Could not load filing field definitions.');
+  return response.data;
+}
+
+export async function fetchPendingPortalFilingDocuments(): Promise<PortalPendingDocument[]> {
+  const response = await authRequest<{ success: boolean; data?: PortalPendingDocument[] }>(`${API_BASE_URL}/filing/pending-documents`, { headers: authHeaders() }, true);
+  if (!response.success || !response.data) throw new Error('Could not load portal filing documents.');
+  return response.data;
+}
+
+export async function createFilingCase(clientId: string, formCode: 'ITR1' | 'ITR2', assessmentYear = '2025-26'): Promise<FilingCase> {
+  const response = await authRequest<{ success: boolean; data?: FilingCase; message?: string }>(
+    `${API_BASE_URL}/filing/cases`,
+    { method: 'POST', headers: authHeaders(), body: JSON.stringify({ clientId, formCode, assessmentYear }) },
+    true,
+  );
+  if (!response.success || !response.data) throw new Error(response.message || 'Could not create the filing case.');
+  return response.data;
+}
+
+export async function fetchFilingCase(caseId: string): Promise<FilingCase> {
+  const response = await authRequest<{ success: boolean; data?: FilingCase; message?: string }>(
+    `${API_BASE_URL}/filing/cases/${encodeURIComponent(caseId)}`,
+    { headers: authHeaders() },
+    true,
+  );
+  if (!response.success || !response.data) throw new Error(response.message || 'Could not load the filing case.');
+  return response.data;
+}
+
+export async function linkFilingCaseDocument(caseId: string, documentId: string, purposeCode: string, required = false): Promise<FilingCaseDocument> {
+  const response = await authRequest<{ success: boolean; data?: FilingCaseDocument; message?: string }>(
+    `${API_BASE_URL}/filing/cases/${encodeURIComponent(caseId)}/documents`,
+    { method: 'POST', headers: authHeaders(), body: JSON.stringify({ documentId, purposeCode, required }) },
+    true,
+  );
+  if (!response.success || !response.data) throw new Error(response.message || 'Could not link the document to the filing case.');
+  return response.data;
+}
+
+export async function saveFilingDataVersion(caseId: string, formData: Record<string, unknown>, sourceDocumentIds: string[] = [], schemaVersion?: string): Promise<Record<string, unknown>> {
+  const response = await authRequest<{ success: boolean; data?: Record<string, unknown>; message?: string }>(
+    `${API_BASE_URL}/filing/cases/${encodeURIComponent(caseId)}/versions`,
+    { method: 'POST', headers: authHeaders(), body: JSON.stringify({ formData, sourceDocumentIds, schemaVersion }) },
+    true,
+  );
+  if (!response.success || !response.data) throw new Error(response.message || 'Could not save the filing data version.');
+  return response.data;
+}
+
+export async function approveFilingCase(caseId: string, versionNumber: number): Promise<Record<string, unknown>> {
+  const response = await authRequest<{ success: boolean; data?: Record<string, unknown>; message?: string }>(
+    `${API_BASE_URL}/filing/cases/${encodeURIComponent(caseId)}/approve`,
+    { method: 'POST', headers: authHeaders(), body: JSON.stringify({ versionNumber }) },
+    true,
+  );
+  if (!response.success || !response.data) throw new Error(response.message || 'Could not approve the filing version.');
+  return response.data;
+}
+
+export async function rejectFilingCase(caseId: string, reason: string): Promise<{ id: string; status: string; reason: string }> {
+  const response = await authRequest<{ success: boolean; data?: { id: string; status: string; reason: string }; message?: string }>(
+    `${API_BASE_URL}/filing/cases/${encodeURIComponent(caseId)}/reject`,
+    { method: 'POST', headers: authHeaders(), body: JSON.stringify({ reason }) },
+    true,
+  );
+  if (!response.success || !response.data) throw new Error(response.message || 'Could not reject the filing case.');
+  return response.data;
+}
+
+export async function exportApprovedFilingCase(caseId: string): Promise<Record<string, unknown>> {
+  const response = await authRequest<{ success: boolean; data?: Record<string, unknown>; message?: string }>(
+    `${API_BASE_URL}/filing/cases/${encodeURIComponent(caseId)}/export`,
+    { headers: authHeaders() },
+    true,
+  );
+  if (!response.success || !response.data) throw new Error(response.message || 'Could not load the approved filing export.');
+  return response.data;
+}
+
 export interface InvoiceDuplicate {
   id: string;
   invoiceNumber: string | null;

@@ -31,6 +31,7 @@ const generateRouter = require('./routes/generate');
 const metadataRouter = require('./routes/metadata');
 const chatRouter = require('./routes/chat');
 const { requireAuth } = require('./middleware/requireAuth');
+const filingRouter = require('./routes/filing');
 
 const { supabase, isConnected } = require('./db/supabase');
 const { captureWhatsAppWebhookBody } = require('./lib/whatsappWebhookSecurity');
@@ -50,7 +51,7 @@ app.use((_req, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();
 });
-app.use(cors({ origin: '*', methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'], allowedHeaders: ['Content-Type', 'Authorization', 'X-File-Name', 'X-File-Mime-Type'] }));
+app.use(cors({ origin: '*', methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'], allowedHeaders: ['Content-Type', 'Authorization', 'X-File-Name', 'X-File-Mime-Type', 'X-Upload-Purpose', 'X-Upload-Purpose-Text', 'X-Assessment-Year'] }));
 app.use(express.json({ limit: '100mb', verify: captureWhatsAppWebhookBody }));
 app.use(express.urlencoded({ extended: true, limit: '100mb' }));
 
@@ -79,6 +80,7 @@ app.use('/api/v1/storage-cleanup', requireAuth, require('./routes/storageCleanup
 app.use('/api/v1/notifications', requireAuth, require('./routes/notifications'));
 app.use('/api/v1/documents', requireAuth, documentsRouter);
 app.use('/api/v1/extraction', requireAuth, extractionRouter);
+app.use('/api/v1/filing', requireAuth, filingRouter);
 app.use('/api/v1/whatsapp', whatsappRouter);
 app.use('/api/v1/telegram', telegramRouter);
 // Backward-compatible webhook path for the existing Render bot configuration.
@@ -173,6 +175,9 @@ app.get('/api/v1/health', async (req, res) => {
       'POST /api/v1/extraction/process',
       'GET  /api/v1/extraction/pending',
       'GET  /api/v1/extraction/ai-usage',
+      'GET  /api/v1/filing/forms',
+      'GET  /api/v1/filing/fields',
+      'GET  /api/v1/filing/pending-documents',
       'GET  /api/v1/whatsapp/messages',
       'GET  /api/v1/whatsapp/webhook (Meta verification)',
       'POST /api/v1/whatsapp/webhook (Incoming messages)',
