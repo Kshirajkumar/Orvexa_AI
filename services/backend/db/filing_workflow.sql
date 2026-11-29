@@ -1,5 +1,6 @@
 -- AY-specific filing workflow metadata and canonical approved data.
 -- Apply after schema.sql, document lifecycle and extraction versioning migrations.
+-- Apply filing_workflow_seed.sql immediately afterward to populate the official field registry.
 
 BEGIN;
 

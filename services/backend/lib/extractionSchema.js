@@ -1,4 +1,6 @@
 const contracts = require('../../../packages/extraction-contracts/contracts.json');
+const officialManifest = require('../../../packages/extraction-contracts/official_itr_ay2025_fields.json');
+const { ASSESSMENT_YEAR, validateFilingData } = require('./filingWorkflow');
 
 const EXTRACTION_SCHEMAS = contracts.categories;
 const SUPPORTED_EXTRACTION_CATEGORIES = Object.freeze(Object.keys(EXTRACTION_SCHEMAS));
@@ -41,10 +43,13 @@ function getExtractionPrompt(category) {
   const schema = getSchema(norm);
   if (!schema) throw new Error(`The extraction category "${category}" is not supported yet.`);
   const accuracyInstruction = 'Return {"data": <the object shape above>, "accuracy_score": <number from 0 to 1>, "field_confidence": {"canonical_field_name": <number from 0 to 1>}, "field_evidence": {"canonical_field_name": {"page": <positive integer>, "quote": <short visible source text>}}}.';
-  return `Extract the visible information from this document. ${accuracyInstruction}\n${JSON.stringify(promptShape(schema), null, 2)}\n\nRules: preserve names, identifiers, dates, and amounts as shown; do not calculate, infer, normalize, or invent missing values. Use null for unreadable or absent scalar values and empty arrays/objects when no entries are present. Represent amounts and counts as JSON numbers without separators, and identifiers such as PAN, GSTIN, IFSC, invoice numbers, and HSN codes as strings to preserve leading zeroes. Use YYYY-MM-DD dates only when the full date is unambiguous; otherwise preserve the visible date text. Put each line item in line_items with its visible description and values. Confidence must reflect uncertainty in reading the source, not tax correctness.`;
+  const officialGuide = ['ITR1', 'ITR2', 'IncomeTax'].includes(norm)
+    ? `\n\nOFFICIAL AY 2025-26 FIELD GUIDE: Put visible official return values under official_sections using these paths and types. Preserve nested structure and array rows; do not invent missing values.\n${(officialManifest.forms[norm === 'IncomeTax' ? 'ITR1' : norm]?.fields || []).map(field => `${field.path}: ${field.type}`).join('\n')}`
+    : '';
+  return `Extract the visible information from this document. ${accuracyInstruction}\n${JSON.stringify(promptShape(schema), null, 2)}\n\nRules: preserve names, identifiers, dates, and amounts as shown; do not calculate, infer, normalize, or invent missing values. Use null for unreadable or absent scalar values and empty arrays/objects when no entries are present. Represent amounts and counts as JSON numbers without separators, and identifiers such as PAN, GSTIN, IFSC, invoice numbers, and HSN codes as strings to preserve leading zeroes. Use YYYY-MM-DD dates only when the full date is unambiguous; otherwise preserve the visible date text. Put each line item in line_items with its visible description and values. Confidence must reflect uncertainty in reading the source, not tax correctness.${officialGuide}`;
 }
 
-function getCategoryUserPrompt(category, { assessmentYear = '2026-27', clientName = '' } = {}) {
+function getCategoryUserPrompt(category, { assessmentYear = ASSESSMENT_YEAR, clientName = '' } = {}) {
   const norm = normalizeCategory(category);
   if (norm === 'ITR1' || norm === 'ITR2' || norm === 'IncomeTax') {
     return `Document type: ${norm === 'ITR2' ? 'ITR-2' : 'ITR-1'} (filed return or ITR-V acknowledgement)\n` +
@@ -140,6 +145,9 @@ function validateExtractionData(data, category) {
   const schema = getSchema(norm);
   if (!schema) throw new Error(`The extraction category "${category}" is not supported yet.`);
   if (!matchesValue(data, schema)) throw new Error('The AI result does not match the required extraction fields and types.');
+  if (norm === 'ITR1' || norm === 'ITR2') {
+    validateFilingData(norm, data.assessment_year || ASSESSMENT_YEAR, data);
+  }
   return data;
 }
 

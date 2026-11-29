@@ -10,6 +10,7 @@ const {
   canonicalizeFilingData,
   validateFilingData,
 } = require('../lib/filingWorkflow');
+const { validateExtractionData } = require('../lib/extractionSchema');
 
 test('uses AY 2025-26 as the filing workflow default', () => {
   assert.equal(ASSESSMENT_YEAR, '2025-26');
@@ -29,6 +30,8 @@ test('rejects unknown purposes and malformed assessment years', () => {
 test('returns the shared extraction field registry for ITR forms', () => {
   const fields = formFieldRegistry('ITR1');
   assert.ok(fields.some(field => field.fieldKey === 'pan'));
+  assert.ok(fields.some(field => field.fieldKey === 'official_sections.PersonalInfo.PAN'));
+  assert.ok(fields.length > 250);
   assert.ok(fields.every(field => field.assessmentYear === '2025-26'));
 });
 
@@ -42,9 +45,22 @@ test('canonicalizes equivalent filing field names and reports conflicts', () => 
 test('validates filing data against the selected AY form contract', () => {
   assert.doesNotThrow(() => validateFilingData('ITR1', '2025-26', {
     pan: 'ABCDE1234F',
-    official_sections: { Schedule80C: { amount: 100000 } },
+    official_sections: { Schedule80C: { TotalAmt: 100000 } },
   }));
   assert.throws(() => validateFilingData('ITR1', '2024-25', {}), /Only AY 2025-26/);
   assert.throws(() => validateFilingData('ITR2', '2025-26', { unknown_field: 1 }), /Unsupported ITR2 field/);
   assert.throws(() => validateFilingData('ITR1', '2025-26', { official_sections: [] }), /official_sections must be an object/);
+  assert.throws(() => validateFilingData('ITR1', '2025-26', { official_sections: { NotAnOfficialSection: {} } }), /Unsupported official section/);
+  assert.throws(() => validateFilingData('ITR1', '2025-26', { official_sections: { PersonalInfo: { DOB: 123 } } }), /official_sections.PersonalInfo.DOB must be string/);
+});
+
+test('applies the official leaf-field manifest to ITR extraction validation', () => {
+  assert.doesNotThrow(() => validateExtractionData({
+    assessment_year: '2025-26',
+    official_sections: { PersonalInfo: { DOB: '1980-01-01' } },
+  }, 'ITR1'));
+  assert.throws(() => validateExtractionData({
+    assessment_year: '2025-26',
+    official_sections: { PersonalInfo: { UnknownField: 'x' } },
+  }, 'ITR1'), /Unsupported official field/);
 });

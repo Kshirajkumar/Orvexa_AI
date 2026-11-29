@@ -1,27 +1,34 @@
 const contracts = require('../../../packages/extraction-contracts/contracts.json');
+const officialManifest = require('../../../packages/extraction-contracts/official_itr_ay2025_fields.json');
 
 const ASSESSMENT_YEAR = '2025-26';
 
-const OFFICIAL_SCHEDULES = Object.freeze({
-  ITR1: [
-    'CreationInfo', 'Form_ITR1', 'PartA_139_8A', 'PartB-ATI', 'PersonalInfo', 'FilingStatus',
-    'ITR1_IncomeDeductions', 'ITR1_TaxComputation', 'TaxPaid', 'Refund', 'Schedule80G',
-    'Schedule80GGA', 'Schedule80GGC', 'Schedule80D', 'Schedule80DD', 'Schedule80U', 'Schedule80E',
-    'Schedule80EE', 'Schedule80EEA', 'Schedule80EEB', 'Schedule80C', 'ScheduleUs24B',
-    'ScheduleEA10_13A', 'TDSonSalaries', 'TDSonOthThanSals', 'ScheduleTDS3Dtls', 'ScheduleTCS',
-    'TaxPayments', 'LTCG112A', 'Verification', 'TaxReturnPreparer',
-  ],
-  ITR2: [
-    'CreationInfo', 'Form_ITR2', 'PartA_139_8A', 'PartB-ATI', 'PartA_GEN1', 'ScheduleS', 'ScheduleHP',
-    'ScheduleCGFor23', 'Schedule112A', 'Schedule115AD', 'ScheduleVDA', 'ScheduleOS', 'ScheduleCYLA',
-    'ScheduleBFLA', 'ScheduleCFL', 'ScheduleVIA', 'Schedule80C', 'Schedule80D', 'Schedule80G',
-    'Schedule80GGC', 'Schedule80DD', 'Schedule80U', 'Schedule80E', 'Schedule80EE', 'Schedule80EEA',
-    'Schedule80EEB', 'Schedule80GGA', 'ScheduleAMT', 'ScheduleAMTC', 'ScheduleSPI', 'ScheduleSI',
-    'ScheduleEI', 'SchedulePTI', 'ScheduleFSI', 'ScheduleTR1', 'ScheduleFA', 'Schedule5A2014',
-    'ScheduleAL', 'PartB-TI', 'PartB_TTI', 'ScheduleIT', 'ScheduleTDS1', 'ScheduleTDS2',
-    'ScheduleTDS3', 'ScheduleTCS', 'Verification', 'TaxReturnPreparer', 'ScheduleESOP',
-  ],
-});
+const OFFICIAL_SCHEDULES = Object.freeze(Object.fromEntries(
+  Object.entries(officialManifest.forms).map(([form, definition]) => [
+    form,
+    [...new Set(definition.fields.map(field => field.path.split('.')[0]))],
+  ]),
+));
+
+function buildOfficialFieldTree(formCode) {
+  const tree = { children: Object.create(null) };
+  for (const field of officialManifest.forms[formCode]?.fields || []) {
+    let node = tree;
+    for (const segment of field.path.split('.')) {
+      const isArray = segment.endsWith('[]');
+      const name = isArray ? segment.slice(0, -2) : segment;
+      node.children[name] ||= { children: Object.create(null), array: false };
+      node = node.children[name];
+      if (isArray) node.array = true;
+    }
+    node.type = field.type;
+  }
+  return tree;
+}
+
+const OFFICIAL_FIELD_TREES = Object.freeze(Object.fromEntries(
+  Object.keys(officialManifest.forms).map(form => [form, buildOfficialFieldTree(form)]),
+));
 
 const UPLOAD_PURPOSES = Object.freeze([
   { code: 'FORM16', label: 'Form 16', extractionCategory: 'Form16' },
@@ -91,7 +98,7 @@ function formFieldRegistry(formCode, assessmentYear = ASSESSMENT_YEAR) {
   const category = formCode === 'ITR-1' ? 'ITR1' : formCode === 'ITR-2' ? 'ITR2' : formCode;
   const schema = contracts.categories[category];
   if (!schema) throw new Error(`Unsupported filing form: ${formCode}`);
-  const fields = Object.entries(schema.properties || {}).map(([key, definition]) => ({
+  const fields = Object.entries(schema.properties || {}).filter(([key]) => key !== 'official_sections').map(([key, definition]) => ({
     formCode: category,
     assessmentYear,
     fieldKey: key,
@@ -100,15 +107,16 @@ function formFieldRegistry(formCode, assessmentYear = ASSESSMENT_YEAR) {
     required: false,
     source: 'extraction-contracts',
   }));
-  return fields.concat((OFFICIAL_SCHEDULES[category] || []).map(schedule => ({
+  const officialFields = (officialManifest.forms[category]?.fields || []).map(field => ({
     formCode: category,
     assessmentYear,
-    fieldKey: `official_sections.${schedule}`,
-    canonicalKey: `official_sections.${schedule}`,
-    type: 'object',
+    fieldKey: `official_sections.${field.path}`,
+    canonicalKey: `official_sections.${field.path}`,
+    type: field.type,
     required: false,
     source: 'CBDT-AY2025-26-schema-v1.2',
-  })));
+  }));
+  return fields.concat(officialFields);
 }
 
 function canonicalizeFilingData(data = {}) {
@@ -126,6 +134,51 @@ function canonicalizeFilingData(data = {}) {
   return { canonical, aliases };
 }
 
+function matchesOfficialType(value, type) {
+  if (value === null || type === 'any') return true;
+  if (type === 'string') return typeof value === 'string';
+  if (type === 'integer') return Number.isInteger(value);
+  if (type === 'number') return typeof value === 'number' && Number.isFinite(value);
+  if (type === 'boolean') return typeof value === 'boolean';
+  if (type === 'array') return Array.isArray(value);
+  return true;
+}
+
+function validateOfficialNode(value, node, path) {
+  if (value === null || value === undefined) return;
+  if (node.array) {
+    if (!Array.isArray(value)) throw new Error(`Official field ${path} must be an array.`);
+    const itemNode = { ...node, array: false, type: undefined };
+    value.forEach((item, index) => validateOfficialNode(item, itemNode, `${path}[${index}]`));
+    return;
+  }
+  if (node.type && !matchesOfficialType(value, node.type)) {
+    throw new Error(`Official field ${path} must be ${node.type}.`);
+  }
+  const children = Object.keys(node.children || {});
+  if (!children.length) return;
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error(`Official field ${path} must be an object.`);
+  for (const [key, childValue] of Object.entries(value)) {
+    const child = node.children[key];
+    if (!child) throw new Error(`Unsupported official field: ${path}.${key}`);
+    validateOfficialNode(childValue, child, `${path}.${key}`);
+  }
+}
+
+function validateOfficialSections(formCode, sections = {}) {
+  const category = formCode === 'ITR-1' ? 'ITR1' : formCode === 'ITR-2' ? 'ITR2' : formCode;
+  const tree = OFFICIAL_FIELD_TREES[category];
+  if (!tree) throw new Error(`Unsupported filing form: ${formCode}`);
+  if (!sections || typeof sections !== 'object' || Array.isArray(sections)) {
+    throw new Error('official_sections must be an object when provided.');
+  }
+  for (const [section, value] of Object.entries(sections)) {
+    const node = tree.children[section];
+    if (!node) throw new Error(`Unsupported official section: ${section}`);
+    validateOfficialNode(value, node, `official_sections.${section}`);
+  }
+}
+
 function validateFilingData(formCode, assessmentYear, data = {}) {
   const category = formCode === 'ITR-1' ? 'ITR1' : formCode === 'ITR-2' ? 'ITR2' : formCode;
   assertSupportedAssessmentYear(assessmentYear);
@@ -141,6 +194,7 @@ function validateFilingData(formCode, assessmentYear, data = {}) {
   if (data.official_sections !== undefined && (!data.official_sections || typeof data.official_sections !== 'object' || Array.isArray(data.official_sections))) {
     throw new Error('official_sections must be an object when provided.');
   }
+  if (data.official_sections !== undefined) validateOfficialSections(category, data.official_sections);
   return data;
 }
 
