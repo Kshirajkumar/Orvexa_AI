@@ -1347,13 +1347,14 @@ async function runBackendDocumentExtraction(
   documentId: string,
   category: string,
   signal?: AbortSignal,
+  assessmentYear?: string,
 ) {
   let res: Response;
   try {
     res = await fetch(`${API_BASE_URL}/extraction/process`, {
       method: 'POST',
       headers: authHeaders(),
-      body: JSON.stringify({ documentId, category }),
+      body: JSON.stringify({ documentId, category, assessmentYear }),
       signal,
     });
   } catch (error) {
@@ -1378,6 +1379,7 @@ export async function processDocumentExtraction(
   clientId?: string,
   useLocalKey?: boolean,
   signal?: AbortSignal,
+  assessmentYear?: string,
 ) {
   // If the caller did not explicitly set useLocalKey, resolve it now.
   // This ensures a saved Credential-Manager key is always preferred even when
@@ -1391,7 +1393,7 @@ export async function processDocumentExtraction(
       if (!fallbackEnabled) {
         throw new Error('The local OpenRouter key needs a JPG, PNG, WEBP, or GIF image. Enable fallback or turn off the local key setting to use the standard extraction service.');
       }
-      const fallbackResult = await runBackendDocumentExtraction(documentId, category, signal);
+      const fallbackResult = await runBackendDocumentExtraction(documentId, category, signal, assessmentYear);
       return {
         ...fallbackResult,
         source: 'backend_fallback',
@@ -1418,6 +1420,7 @@ export async function processDocumentExtraction(
           body: JSON.stringify({
             documentId,
             category,
+            assessmentYear,
             extractedData: extraction.extractedData,
             providerScore: extraction.providerScore,
             providerRaw: extraction.providerRaw,
@@ -1453,7 +1456,7 @@ export async function processDocumentExtraction(
         throw localError;
       }
       try {
-        const fallbackResult = await runBackendDocumentExtraction(documentId, category, signal);
+        const fallbackResult = await runBackendDocumentExtraction(documentId, category, signal, assessmentYear);
         return {
           ...fallbackResult,
           source: 'backend_fallback',
@@ -1469,7 +1472,7 @@ export async function processDocumentExtraction(
     }
   }
 
-  return runBackendDocumentExtraction(documentId, category, signal);
+  return runBackendDocumentExtraction(documentId, category, signal, assessmentYear);
 }
 
 // ─── WhatsApp API ──────────────────────────────────────────────

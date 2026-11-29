@@ -111,6 +111,32 @@ function assertSupportedAssessmentYear(value) {
   return year;
 }
 
+const ITR_CATEGORIES = Object.freeze(['ITR1', 'ITR2']);
+
+function isItrCategory(category) {
+  return ITR_CATEGORIES.includes(String(category || '').trim());
+}
+
+function hasAssessmentYear(value) {
+  return value !== undefined && value !== null && String(value).trim() !== '';
+}
+
+/**
+ * Resolve the assessment year to persist for a document.
+ * ITR categories require an explicit, supported AY (no silent default).
+ * Non-ITR categories fall back to the current supported AY when omitted.
+ */
+function resolveAssessmentYearForCategory(category, assessmentYear) {
+  if (isItrCategory(category)) {
+    if (!hasAssessmentYear(assessmentYear)) {
+      throw new Error('An assessment year is required for ITR documents.');
+    }
+    return assertSupportedAssessmentYear(assessmentYear);
+  }
+  if (!hasAssessmentYear(assessmentYear)) return ASSESSMENT_YEAR;
+  return assertSupportedAssessmentYear(assessmentYear);
+}
+
 function formFieldRegistry(formCode, assessmentYear = ASSESSMENT_YEAR) {
   const year = assertSupportedAssessmentYear(assessmentYear);
   const manifest = getOfficialManifest(year);
@@ -233,6 +259,8 @@ module.exports = {
   normalizePurpose,
   normalizeAssessmentYear,
   assertSupportedAssessmentYear,
+  isItrCategory,
+  resolveAssessmentYearForCategory,
   validatePurposeHeaders,
   formFieldRegistry,
   canonicalizeFilingData,

@@ -573,3 +573,38 @@
     align-items: stretch;
   }
 }
+
+.extract-ay-field {
+  margin-top: 14px;
+}
+
+.extract-ay-select {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--tx);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: 0.18s ease;
+}
+
+.extract-ay-select:hover:not(:disabled),
+.extract-ay-select:focus-visible {
+  border-color: var(--cyan);
+  outline: none;
+}
+
+.extract-ay-select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.extract-ay-hint {
+  display: block;
+  margin-top: 6px;
+  color: var(--tx3);
+  font-size: 10.5px;
+}

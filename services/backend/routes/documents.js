@@ -10,7 +10,7 @@ const { getOwnedClientIds, assertOwnedClient } = require('../lib/ownership');
 const { getSupabaseConfigurationMessage } = require('../lib/supabaseErrors');
 const { validateExtractionData } = require('../lib/extractionSchema');
 const { buildExtractionEnvelope, diffFields } = require('../lib/extractionVersioning');
-const { ASSESSMENT_YEAR } = require('../lib/filingWorkflow');
+const { ASSESSMENT_YEAR, assertSupportedAssessmentYear, normalizeAssessmentYear, resolveAssessmentYearForCategory } = require('../lib/filingWorkflow');
 const { isoDateOffset, isoDateTimeOffset } = require('../lib/dateDefaults');
 const {
   deleteDocument,
@@ -246,6 +246,12 @@ router.post('/', async (req, res) => {
     if (!allowedCategories.has(normalizedCategory)) {
       return res.status(400).json({ success: false, message: 'Document category is invalid.' });
     }
+    let resolvedAssessmentYear;
+    try {
+      resolvedAssessmentYear = resolveAssessmentYearForCategory(normalizedCategory, assessmentYear);
+    } catch (assessmentYearError) {
+      return res.status(400).json({ success: false, message: assessmentYearError.message });
+    }
     const normalizedSource = source;
     const createdAt = new Date();
     const documentId = crypto.randomUUID();
@@ -295,7 +301,7 @@ router.post('/', async (req, res) => {
       storage_object_path: uploadedObject.objectKey,
       file_sha256: sha256(buffer),
       mime_type: mimeType,
-      assessment_year: typeof assessmentYear === 'string' ? assessmentYear.slice(0, 10) : ASSESSMENT_YEAR,
+      assessment_year: resolvedAssessmentYear,
       created_at: createdAt.toISOString()
     };
     const { data, error } = await supabase.rpc('create_document_metadata_if_client_active', {
@@ -522,8 +528,12 @@ router.patch('/:id', async (req, res) => {
     if (category !== undefined && !allowedCategories.has(category)) {
       return res.status(400).json({ success: false, message: 'Document category is invalid.' });
     }
-    if (assessmentYear !== undefined && (typeof assessmentYear !== 'string' || !/^\d{4}(?:-\d{2})?$/.test(assessmentYear))) {
-      return res.status(400).json({ success: false, message: 'Assessment year must use YYYY or YYYY-YY format.' });
+    if (assessmentYear !== undefined && assessmentYear !== null) {
+      try {
+        assertSupportedAssessmentYear(assessmentYear);
+      } catch (assessmentYearError) {
+        return res.status(400).json({ success: false, message: assessmentYearError.message });
+      }
     }
     const ownedClientIds = await getOwnedClientIds(req.user.id);
     const { data: document, error: lookupError } = await supabase.from('documents_metadata')
@@ -545,7 +555,7 @@ router.patch('/:id', async (req, res) => {
       updates.file_name = normalizedFileName;
     }
     if (category !== undefined) updates.category = category;
-    if (assessmentYear !== undefined) updates.assessment_year = assessmentYear;
+    if (assessmentYear !== undefined) updates.assessment_year = normalizeAssessmentYear(assessmentYear);
     const { data, error } = await supabase.from('documents_metadata').update(updates)
       .eq('id', document.id)
       .eq('client_id', document.client_id)

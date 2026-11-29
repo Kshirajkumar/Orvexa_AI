@@ -22,6 +22,7 @@ const {
   SUPPORTED_EXTRACTION_CATEGORIES,
 } = require('../lib/extractionSchema');
 const { getOwnedClientIds } = require('../lib/ownership');
+const { isItrCategory, assertSupportedAssessmentYear } = require('../lib/filingWorkflow');
 const { downloadDocument, isOwnedDocumentObject } = require('../lib/documentStorage');
 const { saveInvoiceExport } = require('../lib/invoiceExport');
 const { compareExtractionVersions } = require('../lib/extractionVersioning');
@@ -94,6 +95,13 @@ router.post('/process', async (req, res) => {
     const docCategory = category || doc.category || 'General';
     if (!SUPPORTED_EXTRACTION_CATEGORIES.includes(docCategory)) {
       return res.status(422).json({ success: false, message: `The extraction category "${docCategory}" is not supported yet.` });
+    }
+    if (isItrCategory(docCategory)) {
+      try {
+        assertSupportedAssessmentYear(doc.assessment_year);
+      } catch (assessmentYearError) {
+        return res.status(409).json({ success: false, message: `This ITR document needs a supported assessment year before extraction. ${assessmentYearError.message}` });
+      }
     }
 
     // Step 2: Validate private storage reference before setting processing status
@@ -287,6 +295,14 @@ router.post('/save', async (req, res) => {
       return res.status(404).json({ success: false, message: 'This document was not found or is not available for extraction.' });
     }
     ownedDocument = document;
+
+    if (isItrCategory(category)) {
+      try {
+        assertSupportedAssessmentYear(document.assessment_year);
+      } catch (assessmentYearError) {
+        return res.status(409).json({ success: false, message: `This ITR document needs a supported assessment year before saving. ${assessmentYearError.message}` });
+      }
+    }
 
     if (document.file_sha256) {
       const { data: duplicateDocument, error: duplicateError } = await supabase

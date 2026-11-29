@@ -3,6 +3,15 @@ import priorManifest from '../../../../packages/extraction-contracts/official_it
 
 export const CURRENT_SUPPORTED_ASSESSMENT_YEAR = currentManifest.assessmentYear;
 
+export const SUPPORTED_ASSESSMENT_YEARS: string[] = Array.from(
+  new Set([currentManifest.assessmentYear, priorManifest.assessmentYear]),
+).sort();
+
+export function assessmentYearLabel(assessmentYear: string): string {
+  const financialYear = financialYearForAssessmentYear(assessmentYear);
+  return `AY ${assessmentYear} (FY ${financialYear})`;
+}
+
 export function officialManifestForAssessmentYear(assessmentYear: string) {
   if (assessmentYear === currentManifest.assessmentYear) return currentManifest;
   if (assessmentYear === priorManifest.assessmentYear) return priorManifest;

@@ -13,6 +13,11 @@ import {
 } from '../lib/api';
 import { type OpenRouterFallbackProgress } from '../lib/openRouter';
 import { emitToast } from '../lib/toast';
+import {
+  CURRENT_SUPPORTED_ASSESSMENT_YEAR,
+  SUPPORTED_ASSESSMENT_YEARS,
+  assessmentYearLabel,
+} from '../lib/assessmentYear';
 import '../styles/extract.css';
 
 type SourceMode = 'upload' | 'cloud';
@@ -41,6 +46,7 @@ interface QueueItem {
   localFile?: File;
   documentId?: string;
   category: string;
+  assessmentYear?: string;
   status: QueueItemStatus;
   progress: number;
   error?: string;
@@ -246,6 +252,7 @@ export function ExtractPage() {
 
   const [clientId, setClientId] = useState(s.clients[0]?.id || '');
   const [category, setCategory] = useState('GST');
+  const [assessmentYear, setAssessmentYear] = useState(CURRENT_SUPPORTED_ASSESSMENT_YEAR);
   const [sourceMode, setSourceMode] = useState<SourceMode>('upload');
   const [stagedFiles, setStagedFiles] = useState<File[]>([]);
   const [pastedFile, setPastedFile] = useState<File | null>(null);
@@ -290,6 +297,7 @@ export function ExtractPage() {
     [queue],
   );
   const isBusy = Boolean(activeItem);
+  const isItrCategory = category === 'ITR1' || category === 'ITR2';
 
   const activeResultItem = useMemo(() => {
     if (activeResultId) {
@@ -556,6 +564,7 @@ export function ExtractPage() {
               fileName: nextItem.localFile.name,
               fileType: normalizedFileType(nextItem.localFile.name),
               category: nextItem.category,
+              assessmentYear: nextItem.assessmentYear,
               fileBase64: await fileToBase64(nextItem.localFile, controller.signal),
               source: 'Upload',
               signal: controller.signal,
@@ -599,6 +608,7 @@ export function ExtractPage() {
             nextItem.clientId,
             useLocalOpenRouter,
             controller.signal,
+            nextItem.category === 'ITR1' || nextItem.category === 'ITR2' ? nextItem.assessmentYear : undefined,
           );
 
           updateQueueItem(nextItem.id, { status: 'saving', progress: 92 });
@@ -703,6 +713,10 @@ export function ExtractPage() {
 
   function startExtraction() {
     if (!client || connectionState === 'offline' || queueRunningRef.current || isBusy) return;
+    if (isItrCategory && !assessmentYear) {
+      setNoticeMessage({ kind: 'warning', text: 'Select an assessment year before extracting ITR documents.' });
+      return;
+    }
 
     const existingActiveKeys = new Set(
       queue
@@ -727,6 +741,7 @@ export function ExtractPage() {
           fileSizeBytes: localFile.size,
           localFile,
           category,
+          assessmentYear,
           status: 'queued',
           progress: 0,
         });
@@ -750,6 +765,7 @@ export function ExtractPage() {
           folderPath: rawDoc.folderPath,
           documentId: rawDoc.documentId,
           category,
+          assessmentYear,
           status: 'queued',
           progress: 0,
         });
@@ -771,6 +787,10 @@ export function ExtractPage() {
 
   function startPastedExtraction() {
     if (!pastedFile || !client || connectionState === 'offline' || queueRunningRef.current || isBusy) return;
+    if (isItrCategory && !assessmentYear) {
+      setNoticeMessage({ kind: 'warning', text: 'Select an assessment year before extracting ITR documents.' });
+      return;
+    }
 
     const existingActiveKeys = new Set(
       queueRef.current
@@ -794,6 +814,7 @@ export function ExtractPage() {
       fileSizeBytes: pastedFile.size,
       localFile: pastedFile,
       category,
+      assessmentYear,
       status: 'queued',
       progress: 0,
     };
@@ -1048,6 +1069,30 @@ export function ExtractPage() {
                     </button>
                   ))}
                 </div>
+
+                {isItrCategory && (
+                  <div className="extract-ay-field">
+                    <label className="extract-label" htmlFor="extract-assessment-year">
+                      Assessment year
+                    </label>
+                    <select
+                      id="extract-assessment-year"
+                      className="extract-ay-select"
+                      value={assessmentYear}
+                      onChange={(event) => setAssessmentYear(event.target.value)}
+                      disabled={isBusy}
+                    >
+                      {SUPPORTED_ASSESSMENT_YEARS.map((year) => (
+                        <option key={year} value={year}>
+                          {assessmentYearLabel(year)}
+                        </option>
+                      ))}
+                    </select>
+                    <small className="extract-ay-hint">
+                      Used for the official ITR field guide, validation, and the saved filing version.
+                    </small>
+                  </div>
+                )}
               </div>
             </section>
 
