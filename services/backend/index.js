@@ -30,6 +30,7 @@ const deadlinesRouter = require('./routes/deadlines');
 const generateRouter = require('./routes/generate');
 const metadataRouter = require('./routes/metadata');
 const chatRouter = require('./routes/chat');
+const websiteSubmissionsRouter = require('./routes/websiteSubmissions');
 const { requireAuth } = require('./middleware/requireAuth');
 const filingRouter = require('./routes/filing');
 
@@ -52,6 +53,7 @@ app.use((_req, res, next) => {
   next();
 });
 app.use(cors({ origin: '*', methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'], allowedHeaders: ['Content-Type', 'Authorization', 'X-File-Name', 'X-File-Mime-Type', 'X-Upload-Purpose', 'X-Upload-Purpose-Text', 'X-Assessment-Year'] }));
+app.use('/api/v1/public/website', express.json({ limit: '64kb' }));
 app.use(express.json({ limit: '100mb', verify: captureWhatsAppWebhookBody }));
 app.use(express.urlencoded({ extended: true, limit: '100mb' }));
 
@@ -72,6 +74,7 @@ app.use((req, res, next) => {
 // ─── Mount Routes ─────────────────────────────────────────────
 app.use('/api/v1/auth', authRouter);
 app.use('/api/v1/client-portal', clientPortalRouter);
+app.use('/api/v1/public/website', websiteSubmissionsRouter);
 app.use('/api/v1/templates', templatesRouter);
 app.use('/api/v1/schedules', requireAuth, schedulesRouter);
 app.use('/api/v1/metadata', requireAuth, metadataRouter);
@@ -246,4 +249,5 @@ app.listen(PORT, () => {
   });
   require('./lib/telegramScheduleWorker').startTelegramScheduleWorker();
   require('./lib/storageCleanupWorker').startStorageCleanupWorker();
+  require('./lib/websiteEmailOutboxWorker').startWebsiteEmailOutboxWorker();
 });

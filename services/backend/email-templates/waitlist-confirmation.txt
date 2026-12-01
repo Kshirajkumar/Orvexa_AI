@@ -1,0 +1,13 @@
+You're on the Orvexa waitlist
+
+Hello {{name}},
+
+Thank you for your interest in Orvexa. We've received your request and will share a thoughtful update when there's meaningful news.
+
+Help us build the right tool for your practice. If you have a moment, share how work happens in your practice. Your perspective will help us focus on what matters.
+
+Share your perspective: https://orvvexa.vercel.app/research
+
+If you didn't join the waitlist, you can ignore this message.
+
+This message confirms your Orvexa waitlist request.

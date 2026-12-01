@@ -79,7 +79,7 @@ function safeEmailActionUrl(value) {
 /**
  * Send a generic transactional email via Resend.
  */
-async function sendEmail({ to, subject, html, text, from = getConfiguredFrom(), replyTo }) {
+async function sendEmail({ to, subject, html, text, from = getConfiguredFrom(), replyTo, idempotencyKey }) {
   const client = getResendClient();
   const recipient = Array.isArray(to) ? to : [to].filter(Boolean);
 
@@ -100,7 +100,7 @@ async function sendEmail({ to, subject, html, text, from = getConfiguredFrom(), 
   }
 
   if (!client) {
-    console.warn(`[Resend] ⚠️ Resend is not configured (RESEND_API_KEY missing). Simulating email to: ${recipient.join(', ')} — Subject: "${safeSubject}"`);
+    console.warn(`[Resend] Resend is not configured (RESEND_API_KEY missing). Simulating email for ${recipient.length} recipient(s) — Subject: "${safeSubject}"`);
     return {
       success: true,
       source: 'simulated',
@@ -119,7 +119,9 @@ async function sendEmail({ to, subject, html, text, from = getConfiguredFrom(), 
       ...(replyTo ? { reply_to: replyTo } : {}),
     };
 
-    const result = await client.emails.send(payload);
+    const result = idempotencyKey
+      ? await client.emails.send(payload, { idempotencyKey })
+      : await client.emails.send(payload);
 
     if (result.error) {
       console.error('[Resend] ❌ Send error:', result.error.message || result.error);
@@ -131,7 +133,7 @@ async function sendEmail({ to, subject, html, text, from = getConfiguredFrom(), 
       };
     }
 
-    console.log(`[Resend] ✉️ Email sent successfully to ${recipient.join(', ')} (ID: ${result.data?.id})`);
+    console.log(`[Resend] Email sent successfully to ${recipient.length} recipient(s) (ID: ${result.data?.id})`);
     return {
       success: true,
       source: 'resend',
@@ -435,6 +437,7 @@ module.exports = {
   isResendConfigured,
   getResendConfigurationIssue,
   sendEmail,
+  escapeHtml,
   sendPortalInviteEmail,
   sendDocumentUploadNotificationEmail,
   sendEmailVerificationCode,
