@@ -35,7 +35,7 @@ VALUES
           <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:580px;background:#ffffff;border:1px solid #dfe7f2;border-radius:20px;overflow:hidden;">
             <tr>
               <td style="padding:28px 32px;border-bottom:1px solid #edf1f6;">
-                <a href="https://orvvexa.vercel.app/" style="color:#17233d;font-size:19px;font-weight:800;letter-spacing:-.4px;text-decoration:none;">ORVEXA</a>
+                <a href="https://getorvexa.in/" style="color:#17233d;font-size:19px;font-weight:800;letter-spacing:-.4px;text-decoration:none;">ORVEXA</a>
                 <span style="display:block;margin-top:7px;color:#71809a;font-size:10px;font-weight:700;letter-spacing:.13em;text-transform:uppercase;">Thoughtful tools for accounting practices</span>
               </td>
             </tr>
@@ -56,7 +56,7 @@ VALUES
                 <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:0 auto 24px;">
                   <tr>
                     <td align="center" style="border-radius:11px;background:#3478f6;">
-                      <a href="https://orvvexa.vercel.app/research" style="display:inline-block;padding:14px 22px;border-radius:11px;color:#ffffff;font-size:14px;font-weight:700;text-decoration:none;">Share your perspective&nbsp;&nbsp;&rarr;</a>
+                      <a href="https://getorvexa.in/research" style="display:inline-block;padding:14px 22px;border-radius:11px;color:#ffffff;font-size:14px;font-weight:700;text-decoration:none;">Share your perspective&nbsp;&nbsp;&rarr;</a>
                     </td>
                   </tr>
                 </table>
@@ -82,7 +82,7 @@ Thank you for your interest in Orvexa. We've received your request and will shar
 
 Help us build the right tool for your practice. If you have a moment, share how work happens in your practice. Your perspective will help us focus on what matters.
 
-Share your perspective: https://orvvexa.vercel.app/research
+Share your perspective: https://getorvexa.in/research
 
 If you didn't join the waitlist, you can ignore this message.
 
@@ -109,7 +109,7 @@ $waitlist_text$
           <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:580px;background:#ffffff;border:1px solid #dfe7f2;border-radius:20px;overflow:hidden;">
             <tr>
               <td style="padding:28px 32px;border-bottom:1px solid #edf1f6;">
-                <a href="https://orvvexa.vercel.app/" style="color:#17233d;font-size:19px;font-weight:800;letter-spacing:-.4px;text-decoration:none;">ORVEXA</a>
+                <a href="https://getorvexa.in/" style="color:#17233d;font-size:19px;font-weight:800;letter-spacing:-.4px;text-decoration:none;">ORVEXA</a>
                 <span style="display:block;margin-top:7px;color:#71809a;font-size:10px;font-weight:700;letter-spacing:.13em;text-transform:uppercase;">Thoughtful tools for accounting practices</span>
               </td>
             </tr>
@@ -146,7 +146,11 @@ Your perspective helps us understand real practice workflows and decide what to 
 We sent this note to confirm that your response was saved.
 $survey_text$
   )
-ON CONFLICT (template_key) DO NOTHING;
+ON CONFLICT (template_key) DO UPDATE
+SET subject = EXCLUDED.subject,
+    html_template = EXCLUDED.html_template,
+    text_template = EXCLUDED.text_template,
+    updated_at = now();
 
 CREATE TABLE IF NOT EXISTS public.website_email_outbox (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

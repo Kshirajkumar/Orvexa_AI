@@ -535,7 +535,7 @@ export function MessageThread({
               const isPortalCard = m.direction === 'outbound'
                 && /secure client portal invitation/i.test(m.body);
               const portalUrlMatch = m.body.match(/https?:\/\/[^\s]+/);
-              const portalUrl = portalUrlMatch ? portalUrlMatch[0] : 'https://orvvexa.vercel.app/portal';
+              const portalUrl = portalUrlMatch ? portalUrlMatch[0] : 'https://getorvexa.in/portal';
 
               return (
                 <div key={m.provider_message_id || m.id} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -672,7 +672,7 @@ export function MessageThread({
             <button
               type="button"
               className="st-template-chip"
-              onClick={() => insertQuickChip('Here is your private TaxFlow Client Portal link: https://orvvexa.vercel.app/portal')}
+              onClick={() => insertQuickChip('Here is your private TaxFlow Client Portal link: https://getorvexa.in/portal')}
             >
               <span className="material-symbols-outlined" style={{ fontSize: 16 }} aria-hidden="true">add_link</span>
               <span>Send portal invite</span>

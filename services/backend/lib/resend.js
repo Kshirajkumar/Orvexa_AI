@@ -298,7 +298,7 @@ function renderEmailVerificationCode({ code, expiresInMinutes = 10 }) {
                 <table role="presentation" cellspacing="0" cellpadding="0" border="0">
                   <tr>
                     <td>
-                      <img src="https://orvvexa.vercel.app/orvexa-logo.svg" width="174" height="42" alt="Orvexa" style="display:block;width:174px;height:42px;border:0;" />
+                      <img src="https://getorvexa.in/orvexa-logo.svg" width="174" height="42" alt="Orvexa" style="display:block;width:174px;height:42px;border:0;" />
                     </td>
                   </tr>
                 </table>

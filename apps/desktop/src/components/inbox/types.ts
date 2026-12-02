@@ -127,7 +127,7 @@ export function formatEditTimeLeft(createdAt: string): string {
 }
 
 export function fillTpl(body: string, name: string, portalLink?: string) {
-  const link = portalLink || 'https://orvvexa.vercel.app/portal';
+  const link = portalLink || 'https://getorvexa.in/portal';
   const now = new Date();
   const nextDue = new Date(now.getFullYear(), now.getMonth() + 1, 20);
   const due = new Intl.DateTimeFormat(undefined, { day: '2-digit', month: 'short', year: 'numeric' }).format(nextDue);
@@ -148,7 +148,7 @@ export async function fillPortalTemplate(
   portalAccess: ClientPortalAccess | null,
 ) {
   const clientName = client.contact ? client.contact.split(' ')[0] : 'Client';
-  const defaultPortalUrl = 'https://orvvexa.vercel.app/portal';
+  const defaultPortalUrl = 'https://getorvexa.in/portal';
 
   if (!templateUsesPortalLink(template) && template.template_key !== 'portal_invite') {
     return fillTpl(template.body, clientName, defaultPortalUrl);

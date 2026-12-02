@@ -773,7 +773,7 @@ export function WhatsAppPage() {
         createdAt: prev?.createdAt ?? null,
         linked: action === 'resume',
         status: action === 'resume' ? 'account_created' : 'paused',
-        portalLink: action === 'resume' ? (prev?.portalLink || 'https://orvvexa.vercel.app/portal') : null,
+        portalLink: action === 'resume' ? (prev?.portalLink || 'https://getorvexa.in/portal') : null,
         telegramLinked: prev?.telegramLinked ?? isTelegramLinkedForCurrentClient,
       }));
       setPortalActionMessage(
