@@ -1,6 +1,6 @@
 import { test, expect, type Page, type Route } from '@playwright/test';
 
-const API_ORIGIN = 'https://orvexa-ai-8vbc.onrender.com';
+const API_ORIGIN = 'https://api.getorvexa.in';
 const clientId = 'client-e2e-1';
 const documentId = 'document-e2e-1';
 

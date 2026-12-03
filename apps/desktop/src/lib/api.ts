@@ -31,8 +31,121 @@ export async function resolveAiProvider(): Promise<'local' | 'backend'> {
 // The desktop app always uses the deployed backend. Keep this fixed so local
 // Vite/Tauri environment variables cannot silently redirect production app
 // traffic to a different or unavailable backend.
-const API_ORIGIN = 'https://orvexa-ai-8vbc.onrender.com';
+const API_ORIGIN = 'https://api.getorvexa.in';
+const API_FALLBACK_ORIGIN = 'https://orvexa-ai-8vbc.onrender.com';
 const API_BASE_URL = `${API_ORIGIN}/api/v1`;
+const API_TIMEOUT_MS = 10_000;
+const API_PRIMARY_RETRY_DELAYS_MS = [1_000, 2_500];
+const API_FALLBACK_RETRY_DELAY_MS = 1_000;
+const API_FALLBACK_MAX_ATTEMPTS = 2;
+
+function shouldRetryApiRequest(method: string, status?: number) {
+  const replaySafe = ['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase());
+  return replaySafe && (status === undefined || status === 502 || status === 503 || status === 504);
+}
+
+async function fetchApiRequest(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const request = new Request(input, init);
+  const url = new URL(request.url);
+  if (url.origin !== API_ORIGIN) return globalThis.fetch(request);
+
+  const fallbackSeed = request.clone();
+  const replaySafe = ['GET', 'HEAD', 'OPTIONS'].includes(request.method.toUpperCase());
+  const primaryAttempts = replaySafe ? API_PRIMARY_RETRY_DELAYS_MS.length + 1 : 1;
+  let fallbackReason = 'network-error';
+
+  for (let attempt = 0; attempt < primaryAttempts; attempt += 1) {
+    try {
+      const response = await fetchApiWithTimeout(request, replaySafe);
+      if (!replaySafe || !shouldRetryApiRequest(request.method, response.status)) return response;
+      fallbackReason = `http-${response.status}`;
+    } catch (error) {
+      if (!replaySafe || request.signal.aborted) throw error;
+      fallbackReason = error instanceof ApiRequestTimeoutError ? 'timeout' : 'network-error';
+    }
+
+    if (attempt < primaryAttempts - 1) {
+      await delayApiRetry(API_PRIMARY_RETRY_DELAYS_MS[attempt], request.signal);
+    }
+  }
+
+  return sendApiFallback(fallbackSeed, fallbackReason, replaySafe);
+}
+
+async function fetchApiWithTimeout(seed: Request, timeoutEnabled: boolean): Promise<Response> {
+  if (!timeoutEnabled) return globalThis.fetch(seed);
+
+  const controller = new AbortController();
+  const abortForCaller = () => controller.abort(seed.signal.reason);
+  if (seed.signal.aborted) {
+    controller.abort(seed.signal.reason);
+  } else {
+    seed.signal.addEventListener('abort', abortForCaller, { once: true });
+  }
+  let timedOut = false;
+  const timeout = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, API_TIMEOUT_MS);
+
+  try {
+    return await globalThis.fetch(new Request(seed.clone(), { signal: controller.signal }));
+  } catch (error) {
+    if (timedOut && !seed.signal.aborted) throw new ApiRequestTimeoutError();
+    throw error;
+  } finally {
+    window.clearTimeout(timeout);
+    seed.signal.removeEventListener('abort', abortForCaller);
+  }
+}
+
+async function sendApiFallback(seed: Request, reason: string, replaySafe: boolean): Promise<Response> {
+  const originalUrl = new URL(seed.url);
+  const fallbackUrl = new URL(`${originalUrl.pathname}${originalUrl.search}`, API_FALLBACK_ORIGIN);
+  const headers = new Headers(seed.headers);
+  headers.set('X-API-Fallback', reason);
+  const fallbackRequest = new Request(new Request(fallbackUrl, seed), { headers });
+
+  const maxAttempts = replaySafe ? API_FALLBACK_MAX_ATTEMPTS : 1;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      const response = await fetchApiWithTimeout(fallbackRequest, replaySafe);
+      if (!shouldRetryApiRequest(seed.method, response.status) || attempt === maxAttempts - 1) return response;
+    } catch (error) {
+      if (seed.signal.aborted || attempt === maxAttempts - 1) throw error;
+    }
+    await delayApiRetry(API_FALLBACK_RETRY_DELAY_MS, seed.signal);
+  }
+
+  throw new Error('The API fallback could not be reached.');
+}
+
+class ApiRequestTimeoutError extends Error {
+  constructor() {
+    super('The API request timed out.');
+    this.name = 'ApiRequestTimeoutError';
+  }
+}
+
+function delayApiRetry(milliseconds: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+
+  return new Promise((resolve, reject) => {
+    const timeout = window.setTimeout(() => {
+      signal.removeEventListener('abort', abort);
+      resolve();
+    }, milliseconds);
+    const abort = () => {
+      window.clearTimeout(timeout);
+      signal.removeEventListener('abort', abort);
+      reject(signal.reason);
+    };
+    signal.addEventListener('abort', abort, { once: true });
+  });
+}
+
+// Every fetch in this module targets the backend API.
+const fetch = fetchApiRequest;
 
 // ─── Types ─────────────────────────────────────────────────────
 
