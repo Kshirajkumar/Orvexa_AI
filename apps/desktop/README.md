@@ -26,9 +26,9 @@ npm run tauri dev
 
 Configure backend secrets in `services/backend/.env` using `.env.example` as a reference. Keep Supabase service-role keys and provider credentials on the server; do not put them in the desktop app.
 
-## Backend connection and failover
+## Backend connection and retries
 
-The desktop API client uses `https://api.getorvexa.in` as its primary origin and `https://orvexa-ai-8vbc.onrender.com` as its fallback. Retry-safe reads use a 10-second per-attempt timeout, make up to three primary attempts with 1- and 2.5-second backoff after network errors or HTTP 502/503/504, then try the fallback up to twice with a 1-second backoff. Mutations, uploads, and requests cancelled by the caller are not automatically replayed. Retries are bounded so an unavailable backend returns an error rather than hanging indefinitely.
+The desktop API client uses `https://api.getorvexa.in` as its only deployed origin. Retry-safe reads use a 10-second per-attempt timeout and make up to three attempts with 1- and 2.5-second backoff after network errors or HTTP 502/503/504. Mutations, uploads, and requests cancelled by the caller are not automatically replayed. Retries are bounded so an unavailable backend returns an error rather than hanging indefinitely.
 
 ## Build
 

@@ -32,12 +32,9 @@ export async function resolveAiProvider(): Promise<'local' | 'backend'> {
 // Vite/Tauri environment variables cannot silently redirect production app
 // traffic to a different or unavailable backend.
 const API_ORIGIN = 'https://api.getorvexa.in';
-const API_FALLBACK_ORIGIN = 'https://orvexa-ai-8vbc.onrender.com';
 const API_BASE_URL = `${API_ORIGIN}/api/v1`;
 const API_TIMEOUT_MS = 10_000;
 const API_PRIMARY_RETRY_DELAYS_MS = [1_000, 2_500];
-const API_FALLBACK_RETRY_DELAY_MS = 1_000;
-const API_FALLBACK_MAX_ATTEMPTS = 2;
 
 function shouldRetryApiRequest(method: string, status?: number) {
   const replaySafe = ['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase());
@@ -49,19 +46,15 @@ async function fetchApiRequest(input: RequestInfo | URL, init?: RequestInit): Pr
   const url = new URL(request.url);
   if (url.origin !== API_ORIGIN) return globalThis.fetch(request);
 
-  const fallbackSeed = request.clone();
   const replaySafe = ['GET', 'HEAD', 'OPTIONS'].includes(request.method.toUpperCase());
   const primaryAttempts = replaySafe ? API_PRIMARY_RETRY_DELAYS_MS.length + 1 : 1;
-  let fallbackReason = 'network-error';
 
   for (let attempt = 0; attempt < primaryAttempts; attempt += 1) {
     try {
       const response = await fetchApiWithTimeout(request, replaySafe);
-      if (!replaySafe || !shouldRetryApiRequest(request.method, response.status)) return response;
-      fallbackReason = `http-${response.status}`;
+      if (!replaySafe || !shouldRetryApiRequest(request.method, response.status) || attempt === primaryAttempts - 1) return response;
     } catch (error) {
-      if (!replaySafe || request.signal.aborted) throw error;
-      fallbackReason = error instanceof ApiRequestTimeoutError ? 'timeout' : 'network-error';
+      if (!replaySafe || request.signal.aborted || attempt === primaryAttempts - 1) throw error;
     }
 
     if (attempt < primaryAttempts - 1) {
@@ -69,7 +62,7 @@ async function fetchApiRequest(input: RequestInfo | URL, init?: RequestInit): Pr
     }
   }
 
-  return sendApiFallback(fallbackSeed, fallbackReason, replaySafe);
+  throw new Error('API request retry attempts exhausted unexpectedly.');
 }
 
 async function fetchApiWithTimeout(seed: Request, timeoutEnabled: boolean): Promise<Response> {
@@ -97,27 +90,6 @@ async function fetchApiWithTimeout(seed: Request, timeoutEnabled: boolean): Prom
     window.clearTimeout(timeout);
     seed.signal.removeEventListener('abort', abortForCaller);
   }
-}
-
-async function sendApiFallback(seed: Request, reason: string, replaySafe: boolean): Promise<Response> {
-  const originalUrl = new URL(seed.url);
-  const fallbackUrl = new URL(`${originalUrl.pathname}${originalUrl.search}`, API_FALLBACK_ORIGIN);
-  const headers = new Headers(seed.headers);
-  headers.set('X-API-Fallback', reason);
-  const fallbackRequest = new Request(new Request(fallbackUrl, seed), { headers });
-
-  const maxAttempts = replaySafe ? API_FALLBACK_MAX_ATTEMPTS : 1;
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    try {
-      const response = await fetchApiWithTimeout(fallbackRequest, replaySafe);
-      if (!shouldRetryApiRequest(seed.method, response.status) || attempt === maxAttempts - 1) return response;
-    } catch (error) {
-      if (seed.signal.aborted || attempt === maxAttempts - 1) throw error;
-    }
-    await delayApiRetry(API_FALLBACK_RETRY_DELAY_MS, seed.signal);
-  }
-
-  throw new Error('The API fallback could not be reached.');
 }
 
 class ApiRequestTimeoutError extends Error {

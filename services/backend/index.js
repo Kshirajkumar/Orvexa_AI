@@ -52,7 +52,7 @@ app.use((_req, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();
 });
-app.use(cors({ origin: '*', methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'], allowedHeaders: ['Content-Type', 'Authorization', 'X-File-Name', 'X-File-Mime-Type', 'X-Upload-Purpose', 'X-Upload-Purpose-Text', 'X-Assessment-Year', 'X-API-Fallback'] }));
+app.use(cors({ origin: '*', methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'], allowedHeaders: ['Content-Type', 'Authorization', 'X-File-Name', 'X-File-Mime-Type', 'X-Upload-Purpose', 'X-Upload-Purpose-Text', 'X-Assessment-Year'] }));
 app.use('/api/v1/public/website', express.json({ limit: '64kb' }));
 app.use(express.json({ limit: '100mb', verify: captureWhatsAppWebhookBody }));
 app.use(express.urlencoded({ extended: true, limit: '100mb' }));
@@ -61,16 +61,6 @@ app.use(express.urlencoded({ extended: true, limit: '100mb' }));
 app.use((req, res, next) => {
   const startedAt = Date.now();
   const requestPath = (req.originalUrl || req.url || req.path || '/').split('?')[0];
-  const fallbackReason = req.get('X-API-Fallback');
-  if (['network-error', 'timeout', 'http-502', 'http-503', 'http-504'].includes(fallbackReason)) {
-    logger.warn('API', 'Primary API hostname failed; fallback request received', {
-      primaryOrigin: 'https://api.getorvexa.in',
-      fallbackOrigin: 'https://orvexa-ai-8vbc.onrender.com',
-      reason: fallbackReason,
-      method: req.method,
-      path: requestPath
-    });
-  }
   res.on('finish', () => {
     const level = res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info';
     logger[level]('HTTP', `${req.method} ${requestPath}`, {
