@@ -20,7 +20,7 @@ function write(level, scope, message, details = {}) {
     .filter(([, value]) => value !== undefined)
     .map(([key, value]) => `${key}=${formatValue(value)}`)
     .join(' ');
-  const line = `${new Date().toISOString()} ${level.padEnd(5)} [TaxFlow] ${scope.padEnd(10)} ${message}${metadata ? ` ${metadata}` : ''}`;
+  const line = `${new Date().toISOString()} ${level.padEnd(5)} [Orvexa] ${scope.padEnd(10)} ${message}${metadata ? ` ${metadata}` : ''}`;
 
   if (level === 'ERROR') console.error(line);
   else if (level === 'WARN') console.warn(line);

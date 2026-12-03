@@ -237,7 +237,7 @@ app.use((err, req, res, _next) => {
 
 // ─── Start Server ─────────────────────────────────────────────
 app.listen(PORT, () => {
-  logger.info('SERVER', 'TaxFlow.AI backend started', {
+  logger.info('SERVER', 'Orvexa backend started', {
     url: `http://localhost:${PORT}`,
     mode: process.env.NODE_ENV || 'development',
     database: isConnected ? 'supabase' : 'demo_mode',

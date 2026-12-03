@@ -74,6 +74,7 @@ To set up or refresh your Supabase database:
 3. **Document lifecycle**: Apply [`services/backend/db/document_lifecycle.sql`](services/backend/db/document_lifecycle.sql) and then [`services/backend/db/document_lifecycle_fk_indexes.sql`](services/backend/db/document_lifecycle_fk_indexes.sql) before using document versioning and durable storage cleanup.
 4. **Invoice review and export**: Apply [`services/backend/db/invoice_review_workflow.sql`](services/backend/db/invoice_review_workflow.sql), then [`services/backend/db/invoice_review_source_idx.sql`](services/backend/db/invoice_review_source_idx.sql). These add duplicate-aware invoice review, review/version history, and the database functions used to save approved JSON exports. They require the core schema and document lifecycle migrations. If the workflow script was previously installed, reapply it to update the export-version category check.
 5. **Telegram and client portal**: From `services/backend`, run `npm run migrate:telegram` with `DATABASE_URL` set for the same project. Follow the [Telegram integration guide](docs/telegram-integration.md) for portal, bucket, and relay setup.
+6. **Backend worker permissions**: After applying the document lifecycle, inbox automation, and website email outbox schemas, run [`services/backend/db/backend_worker_permissions.sql`](services/backend/db/backend_worker_permissions.sql) in the same project's Supabase SQL Editor. This grants worker access only to `service_role`; never grant these permissions to `anon` or `authenticated`.
 
 ---
 

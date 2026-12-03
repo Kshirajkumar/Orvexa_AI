@@ -1,5 +1,5 @@
--- Restore the server-only permissions required by Render workers.
--- Run after document_lifecycle.sql and inbox_automation.sql.
+-- Restore the server-only permissions required by backend workers.
+-- Run after document_lifecycle.sql, inbox_automation.sql, and website_email_outbox.sql.
 -- These grants do not expose any table or function to anon/authenticated.
 
 GRANT USAGE ON SCHEMA public TO service_role;
@@ -29,5 +29,12 @@ GRANT EXECUTE
 GRANT EXECUTE
   ON FUNCTION public.finish_telegram_message_schedule(uuid, boolean, text, timestamptz)
   TO service_role;
+
+GRANT SELECT ON TABLE public.website_email_templates TO service_role;
+
+GRANT EXECUTE ON FUNCTION public.cleanup_expired_website_email_verifications() TO service_role;
+GRANT EXECUTE ON FUNCTION public.claim_website_email_outbox(integer) TO service_role;
+GRANT EXECUTE ON FUNCTION public.complete_website_email_outbox(uuid, text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.fail_website_email_outbox(uuid, text) TO service_role;
 
 NOTIFY pgrst, 'reload schema';
