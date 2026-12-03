@@ -58,6 +58,9 @@ To ensure the frontend can handle responses predictably, all routes **must** ret
     - `404 Not Found`: Missing resource.
     - `500 Internal Server Error`: Unhandled exceptions.
 
+### 2.4 API access log attribution
+Desktop and website API requests send an `X-Client-Application` diagnostic header. HTTP logs record its allowlisted value (`orvexa-desktop` or `orvexa-website`) and the mapped API origin (`https://api.getorvexa.in` or the legacy Render hostname). Unknown or untagged callers are logged as `unknown`. These fields are diagnostic only and must not be used for authentication or authorization.
+
 ---
 
 ## 3. Data Management Rules

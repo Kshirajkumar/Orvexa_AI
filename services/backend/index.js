@@ -36,6 +36,7 @@ const filingRouter = require('./routes/filing');
 
 const { supabase, isConnected } = require('./db/supabase');
 const { captureWhatsAppWebhookBody } = require('./lib/whatsappWebhookSecurity');
+const { getRequestAttribution } = require('./lib/requestAttribution');
 const logger = require('./lib/logger');
 
 const app = express();
@@ -52,7 +53,7 @@ app.use((_req, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();
 });
-app.use(cors({ origin: '*', methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'], allowedHeaders: ['Content-Type', 'Authorization', 'X-File-Name', 'X-File-Mime-Type', 'X-Upload-Purpose', 'X-Upload-Purpose-Text', 'X-Assessment-Year'] }));
+app.use(cors({ origin: '*', methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'], allowedHeaders: ['Content-Type', 'Authorization', 'X-File-Name', 'X-File-Mime-Type', 'X-Upload-Purpose', 'X-Upload-Purpose-Text', 'X-Assessment-Year', 'X-Client-Application'] }));
 app.use('/api/v1/public/website', express.json({ limit: '64kb' }));
 app.use(express.json({ limit: '100mb', verify: captureWhatsAppWebhookBody }));
 app.use(express.urlencoded({ extended: true, limit: '100mb' }));
@@ -61,11 +62,13 @@ app.use(express.urlencoded({ extended: true, limit: '100mb' }));
 app.use((req, res, next) => {
   const startedAt = Date.now();
   const requestPath = (req.originalUrl || req.url || req.path || '/').split('?')[0];
+  const attribution = getRequestAttribution(req);
   res.on('finish', () => {
     const level = res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info';
     logger[level]('HTTP', `${req.method} ${requestPath}`, {
       status: res.statusCode,
-      durationMs: Date.now() - startedAt
+      durationMs: Date.now() - startedAt,
+      ...attribution
     });
   });
   next();
