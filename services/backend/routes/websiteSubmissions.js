@@ -7,6 +7,7 @@ const {
 } = require('../db/supabase');
 const { consume: defaultConsume, RateLimiterUnavailableError } = require('../lib/rateLimiter');
 const logger = require('../lib/logger');
+const { encryptVerificationUrl } = require('../lib/websiteEmailVerification');
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ALLOWED_COUNTRIES = new Set([
@@ -57,6 +58,7 @@ const SURVEY_FIELDS = Object.freeze([
 ]);
 const INPUT_ERROR_CODES = new Set(['22001', '22003', '22023', '22P02', '23502', '23514']);
 const HASH_SECRET = SUPABASE_SERVER_KEY || 'orvexa-website-submissions';
+const VERIFICATION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -102,6 +104,18 @@ function hashValue(value) {
   return crypto.createHmac('sha256', HASH_SECRET).update(value).digest('hex');
 }
 
+function getWebsiteOrigin(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname))) {
+      return url.origin;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 async function applyIpRateLimits(req, consume) {
   const ip = req.ip || req.socket?.remoteAddress || 'unknown';
   const ipHash = hashValue(ip);
@@ -134,9 +148,11 @@ function createWebsiteSubmissionsRouter({
   supabase = defaultSupabase,
   isConnected = defaultIsConnected,
   consume = defaultConsume,
-  log = logger
+  log = logger,
+  websitePublicUrl = process.env.WEBSITE_PUBLIC_URL || process.env.CLIENT_PORTAL_URL
 } = {}) {
   const router = express.Router();
+  const websiteOrigin = getWebsiteOrigin(websitePublicUrl);
 
   async function checkIpLimit(req, res) {
     const result = await applyIpRateLimits(req, consume);
@@ -171,8 +187,40 @@ function createWebsiteSubmissionsRouter({
     return unavailable(res);
   }
 
+  async function isEmailVerified(email) {
+    const { data, error } = await supabase.from('website_verified_emails')
+      .select('email')
+      .eq('email', email)
+      .maybeSingle();
+    if (error) throw error;
+    return Boolean(data);
+  }
+
+  async function updateWaitlistVerification(email) {
+    const { error } = await supabase.from('website_waitlist')
+      .update({ email_verified_at: new Date().toISOString() })
+      .eq('email', email)
+      .is('email_verified_at', null);
+    if (error) throw error;
+  }
+
+  async function requestEmailVerification(email, purpose, surveyPayload) {
+    const token = crypto.randomBytes(32).toString('base64url');
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const { data, error } = await supabase.rpc('request_website_email_verification', {
+      p_email: email,
+      p_purpose: purpose,
+      p_token_hash: tokenHash,
+      p_expires_at: new Date(Date.now() + VERIFICATION_TOKEN_TTL_MS).toISOString(),
+      p_verification_url_ciphertext: encryptVerificationUrl(`${websiteOrigin}/verify-email#token=${token}`),
+      p_survey_payload: surveyPayload || null
+    });
+    if (error) throw error;
+    return data;
+  }
+
   router.post('/waitlist', async (req, res) => {
-    if (!isConnected || !supabase) return unavailable(res);
+    if (!isConnected || !supabase || !websiteOrigin) return unavailable(res);
 
     try {
       if (!await checkIpLimit(req, res)) return;
@@ -198,14 +246,38 @@ function createWebsiteSubmissionsRouter({
         return handleUnexpectedError(res, error, 'Waitlist submission');
       }
       if (typeof inserted !== 'boolean') return unavailable(res);
-      return res.status(inserted ? 201 : 200).json({ success: true, alreadyJoined: !inserted });
+
+      if (await isEmailVerified(submission.email)) {
+        await updateWaitlistVerification(submission.email);
+        return res.status(inserted ? 201 : 200).json({
+          success: true,
+          alreadyJoined: !inserted,
+          verificationRequired: false
+        });
+      }
+
+      const verification = await requestEmailVerification(submission.email, 'waitlist');
+      if (verification === 'already_verified') {
+        await updateWaitlistVerification(submission.email);
+        return res.status(inserted ? 201 : 200).json({
+          success: true,
+          alreadyJoined: !inserted,
+          verificationRequired: false
+        });
+      }
+      if (verification !== 'verification_sent') return unavailable(res);
+      return res.status(inserted ? 201 : 200).json({
+        success: true,
+        alreadyJoined: !inserted,
+        verificationRequired: true
+      });
     } catch (error) {
       return handleUnexpectedError(res, error, 'Waitlist submission');
     }
   });
 
   router.post('/research', async (req, res) => {
-    if (!isConnected || !supabase) return unavailable(res);
+    if (!isConnected || !supabase || !websiteOrigin) return unavailable(res);
 
     try {
       if (!await checkIpLimit(req, res)) return;
@@ -217,6 +289,14 @@ function createWebsiteSubmissionsRouter({
         });
       }
       if (!await checkEmailLimit(submission.email, res)) return;
+
+      if (!await isEmailVerified(submission.email)) {
+        const verification = await requestEmailVerification(submission.email, 'research', submission);
+        if (verification === 'verification_sent') {
+          return res.status(202).json({ success: true, verificationRequired: true });
+        }
+        if (verification !== 'already_verified') return unavailable(res);
+      }
 
       const { error } = await supabase.from('validation_survey').insert(submission);
       if (error?.code === '23505') {
@@ -235,6 +315,30 @@ function createWebsiteSubmissionsRouter({
       return res.status(201).json({ success: true });
     } catch (error) {
       return handleUnexpectedError(res, error, 'Research survey submission');
+    }
+  });
+
+  router.post('/verify-email', async (req, res) => {
+    if (!isConnected || !supabase) return unavailable(res);
+
+    try {
+      if (!await checkIpLimit(req, res)) return;
+      const token = isRecord(req.body) && typeof req.body.token === 'string' ? req.body.token : '';
+      if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
+        return res.status(400).json({ success: false, message: 'This verification link is invalid or has expired.' });
+      }
+
+      const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+      const { data: verified, error } = await supabase.rpc('confirm_website_email', {
+        p_token_hash: tokenHash
+      });
+      if (error) return handleUnexpectedError(res, error, 'Email verification');
+      if (verified !== true) {
+        return res.status(400).json({ success: false, message: 'This verification link is invalid or has expired.' });
+      }
+      return res.status(200).json({ success: true });
+    } catch (error) {
+      return handleUnexpectedError(res, error, 'Email verification');
     }
   });
 

@@ -1,0 +1,7 @@
+Confirm your email address for Orvexa
+
+Please confirm that you own this email address. Your waitlist request or research response will be completed after confirmation.
+
+Confirm your email: {{verification_url}}
+
+This link expires in 24 hours. If you did not make this request, you can ignore this message. No updates will be sent unless you confirm.

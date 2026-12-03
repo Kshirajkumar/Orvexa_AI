@@ -12,6 +12,7 @@ create table if not exists public.website_waitlist (
   country text,
   consent boolean not null,
   consent_at timestamptz not null default now(),
+  email_verified_at timestamptz,
   source text not null default 'website',
   created_at timestamptz not null default now()
 );
@@ -22,6 +23,7 @@ alter table public.website_waitlist add column if not exists role text;
 alter table public.website_waitlist add column if not exists country text;
 alter table public.website_waitlist add column if not exists consent boolean;
 alter table public.website_waitlist add column if not exists consent_at timestamptz not null default now();
+alter table public.website_waitlist add column if not exists email_verified_at timestamptz;
 alter table public.website_waitlist add column if not exists source text not null default 'website';
 alter table public.website_waitlist add column if not exists created_at timestamptz not null default now();
 
@@ -146,10 +148,11 @@ end;
 $$;
 
 revoke all on function public.join_website_waitlist(text, boolean, text, text) from public, anon, authenticated;
-grant execute on function public.join_website_waitlist(text, boolean, text, text) to anon, authenticated;
+grant execute on function public.join_website_waitlist(text, boolean, text, text) to service_role;
+grant select (email, email_verified_at), update (email_verified_at) on table public.website_waitlist to service_role;
 revoke all on function public.normalize_website_waitlist_entry() from public, anon, authenticated;
 
 comment on table public.website_waitlist is
-  'Marketing-site waitlist submissions. Public clients submit through a validation function and cannot read or change entries.';
+  'Marketing-site waitlist submissions. Public clients submit through the rate-limited backend and cannot read or change entries; email verification is required before confirmation messages.';
 
 commit;

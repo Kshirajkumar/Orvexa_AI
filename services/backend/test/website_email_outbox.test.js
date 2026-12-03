@@ -2,7 +2,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+process.env.SUPABASE_SECRET_KEY = 'sb_secret_website_outbox_test_key';
 const resend = require('../lib/resend');
+const { encryptVerificationUrl } = require('../lib/websiteEmailVerification');
 const {
   processWebsiteEmailOutboxBatch,
   renderEmailTemplate
@@ -13,6 +15,15 @@ test('email templates escape HTML variables and reject missing placeholders', ()
   assert.equal(renderEmailTemplate('Hello {{name}}', { name: 'Taylor\nJones' }), 'Hello Taylor Jones');
   assert.equal(renderEmailTemplate('{{name}}', { name: '{{not_a_template_token}}' }, true), '{{not_a_template_token}}');
   assert.throws(() => renderEmailTemplate('Hello {{name}}', {}), /variable "name" is missing/);
+});
+
+test('verification URLs are encrypted and authenticated before they enter the outbox', async () => {
+  const { decryptVerificationUrl } = require('../lib/websiteEmailVerification');
+  const url = 'https://example.test/verify-email#token=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  const encrypted = encryptVerificationUrl(url);
+  assert.notEqual(encrypted, url);
+  assert.equal(decryptVerificationUrl(encrypted), url);
+  assert.throws(() => decryptVerificationUrl(`${encrypted.slice(0, -1)}x`));
 });
 
 test('sendEmail forwards outbox idempotency keys to the Resend SDK', async () => {
@@ -64,6 +75,7 @@ test('website email outbox delivers a rendered message idempotently and marks it
     rpc: async (name, args) => {
       calls.push({ type: 'rpc', name, args });
       if (name === 'claim_website_email_outbox') return { data: [job], error: null };
+      if (name === 'cleanup_expired_website_email_verifications') return { data: 0, error: null };
       return { data: true, error: null };
     },
     from: (table) => ({
@@ -97,6 +109,54 @@ test('website email outbox delivers a rendered message idempotently and marks it
   assert.ok(calls.some((call) => call.name === 'complete_website_email_outbox' && call.args.p_resend_message_id === 'resend-1'));
 });
 
+test('verification email links are decrypted only inside the sender worker', async () => {
+  const url = 'https://example.test/verify-email#token=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  const job = {
+    id: 'verify-job',
+    event_key: 'verification:waitlist:token-hash',
+    template_key: 'email_verification',
+    recipient_email: 'taylor@example.com',
+    template_variables: { verification_url_ciphertext: encryptVerificationUrl(url) }
+  };
+  let sentMessage;
+  const database = {
+    rpc: async (name) => {
+      if (name === 'cleanup_expired_website_email_verifications') return { data: 0, error: null };
+      if (name === 'claim_website_email_outbox') return { data: [job], error: null };
+      return { data: true, error: null };
+    },
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          maybeSingle: async () => ({
+            data: {
+              subject: 'Confirm your email',
+              html_template: '<a href="{{verification_url}}">Confirm</a>',
+              text_template: '{{verification_url}}',
+              is_active: true
+            },
+            error: null
+          })
+        })
+      })
+    })
+  };
+
+  await processWebsiteEmailOutboxBatch({
+    database,
+    resendConfigured: () => true,
+    senderConfigurationIssue: () => null,
+    emailSender: async (message) => {
+      sentMessage = message;
+      return { success: true, source: 'resend', id: 'resend-verify' };
+    }
+  });
+
+  assert.equal(sentMessage.html, `<a href="${url}">Confirm</a>`);
+  assert.equal(sentMessage.text, url);
+  assert.equal(sentMessage.html.includes('verification_url_ciphertext'), false);
+});
+
 test('website email outbox records delivery failures for retry', async () => {
   const calls = [];
   const database = {
@@ -113,6 +173,7 @@ test('website email outbox records delivery failures for retry', async () => {
           error: null
         };
       }
+      if (name === 'cleanup_expired_website_email_verifications') return { data: 0, error: null };
       return { data: 'pending', error: null };
     },
     from: () => ({
@@ -155,6 +216,7 @@ test('a failure to record one delivery error does not stop the remaining batch',
     rpc: async (name, args) => {
       calls.push({ name, args });
       if (name === 'claim_website_email_outbox') return { data: jobs, error: null };
+      if (name === 'cleanup_expired_website_email_verifications') return { data: 0, error: null };
       if (name === 'fail_website_email_outbox') throw new Error('database unavailable');
       return { data: true, error: null };
     },
@@ -194,9 +256,11 @@ test('a failure to record one delivery error does not stop the remaining batch',
 
 test('website email outbox does not claim jobs until Resend is configured', async () => {
   let claimCount = 0;
+  let cleanupCount = 0;
   const database = {
-    rpc: async () => {
-      claimCount += 1;
+    rpc: async (name) => {
+      if (name === 'claim_website_email_outbox') claimCount += 1;
+      if (name === 'cleanup_expired_website_email_verifications') cleanupCount += 1;
       return { data: [], error: null };
     }
   };
@@ -208,6 +272,7 @@ test('website email outbox does not claim jobs until Resend is configured', asyn
   });
 
   assert.deepEqual(result, { processed: 0, skipped: 'resend_not_configured' });
+  assert.equal(cleanupCount, 1);
   assert.equal(claimCount, 0);
 });
 
@@ -217,9 +282,15 @@ test('database-seeded templates match the reviewed email template files', () => 
   assert.match(migration, /GRANT EXECUTE ON FUNCTION public\.join_website_waitlist\(text, boolean, text, text\)\s+TO service_role/i);
   assert.match(migration, /REVOKE INSERT ON TABLE public\.validation_survey FROM PUBLIC, anon, authenticated/i);
   assert.match(migration, /GRANT INSERT ON TABLE public\.validation_survey TO service_role/i);
+  assert.match(migration, /NEW\.email_verified_at IS NOT NULL/i);
+  assert.match(migration, /template_variables = '\{\}'::jsonb/i);
+  assert.match(migration, /REVOKE ALL ON FUNCTION public\.confirm_website_email\(text\) FROM PUBLIC, anon, authenticated/i);
+  assert.match(migration, /verification_url_ciphertext/);
+  assert.doesNotMatch(migration, /jsonb_build_object\('verification_url', p_verification_url\)/);
   for (const [key, htmlMarker, textMarker, htmlFile, textFile] of [
     ['waitlist_confirmation', '$waitlist_html$', '$waitlist_text$', 'waitlist-confirmation.html', 'waitlist-confirmation.txt'],
-    ['survey_thank_you', '$survey_html$', '$survey_text$', 'survey-thank-you.html', 'survey-thank-you.txt']
+    ['survey_thank_you', '$survey_html$', '$survey_text$', 'survey-thank-you.html', 'survey-thank-you.txt'],
+    ['email_verification', '$verification_html$', '$verification_text$', 'email-verification.html', 'email-verification.txt']
   ]) {
     const start = migration.indexOf(`'${key}'`);
     assert.notEqual(start, -1, `Missing database seed for ${key}`);

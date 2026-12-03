@@ -5,6 +5,7 @@ const {
   isResendConfigured,
   sendEmail
 } = require('./resend');
+const { decryptVerificationUrl } = require('./websiteEmailVerification');
 
 const POLL_INTERVAL_MS = 30_000;
 const CLAIM_LIMIT = 10;
@@ -45,7 +46,11 @@ async function processWebsiteEmailJob(database, job, emailSender) {
     if (templateError) throw templateError;
     if (!template || !template.is_active) throw new Error(`Email template "${job.template_key}" is unavailable.`);
 
-    const variables = job.template_variables || {};
+    const variables = { ...(job.template_variables || {}) };
+    if (job.template_key === 'email_verification') {
+      variables.verification_url = decryptVerificationUrl(variables.verification_url_ciphertext);
+      delete variables.verification_url_ciphertext;
+    }
     const result = await emailSender({
       to: recipient,
       subject: renderEmailTemplate(template.subject, variables),
@@ -90,6 +95,8 @@ async function processWebsiteEmailOutboxBatch({
   senderConfigurationIssue = getResendConfigurationIssue
 } = {}) {
   if (!database) return { processed: 0, skipped: 'database_unavailable' };
+  const { error: cleanupError } = await database.rpc('cleanup_expired_website_email_verifications');
+  if (cleanupError) throw new Error(`Could not clean up expired email verifications: ${cleanupError.message}`);
   if (!resendConfigured()) return { processed: 0, skipped: 'resend_not_configured' };
 
   const senderIssue = senderConfigurationIssue();
