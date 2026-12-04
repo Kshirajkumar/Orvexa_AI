@@ -1,0 +1,22 @@
+{
+  "ais": {
+    "header": {
+      "pan": "FAKEP0000Z",
+      "taxpayerName": "Synthetic Taxpayer One"
+    },
+    "tdsTcsDetails": [
+      {
+        "tan": "FAKE10000A",
+        "deductorName": "Synthetic Employer Pvt Ltd",
+        "tdsDeposited": "1,25,000",
+        "section": "192"
+      }
+    ],
+    "sftDetails": [
+      {
+        "informationCode": "SFT-016 Interest",
+        "reportedValue": "18,500"
+      }
+    ]
+  }
+}

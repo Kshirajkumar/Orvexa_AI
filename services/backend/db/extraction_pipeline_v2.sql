@@ -73,18 +73,21 @@ CREATE TABLE IF NOT EXISTS public.reconciliation_jobs (
   firm_id UUID NOT NULL,
   client_id UUID NOT NULL,
   fy TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'claimed', 'completed', 'failed')),
+  status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'claimed', 'completed', 'failed', 'dead_letter')),
   attempt_id BIGINT NOT NULL DEFAULT 0,
+  retry_count INTEGER NOT NULL DEFAULT 0,
+  max_retries INTEGER NOT NULL DEFAULT 3,
   worker_id TEXT,
   locked_at TIMESTAMPTZ,
   lock_expires_at TIMESTAMPTZ,
   last_error TEXT,
+  dead_letter_reason TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (firm_id, client_id, fy)
 );
 
--- Ephemeral PDF password storage (encrypted in Vault; auto-expires after decrypt)
+-- Ephemeral PDF password storage (encrypted in Vault; cleaned up by cleanup_expired_document_passwords)
 CREATE TABLE IF NOT EXISTS public.document_password_secrets (
   document_id UUID PRIMARY KEY REFERENCES public.documents_metadata(id) ON DELETE CASCADE,
   firm_id UUID NOT NULL,
@@ -93,7 +96,8 @@ CREATE TABLE IF NOT EXISTS public.document_password_secrets (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Claim the next available extraction job with lease + fencing token
+-- Claim the next available extraction job with lease + fencing token.
+-- Expired leases increment retry_count and transition to dead_letter when retries are exhausted.
 CREATE OR REPLACE FUNCTION public.claim_extraction_job(
   p_worker_id TEXT,
   p_lease_seconds INTEGER DEFAULT 120
@@ -105,7 +109,22 @@ SET search_path = pg_catalog, public
 AS $$
 DECLARE
   claimed_job public.extraction_jobs%ROWTYPE;
+  v_was_expired_lease BOOLEAN;
+  v_next_retry_count INTEGER;
 BEGIN
+  -- Move any expired-lease jobs that have exhausted retries straight to dead_letter
+  UPDATE public.extraction_jobs
+  SET
+    status = 'dead_letter',
+    retry_count = retry_count + 1,
+    dead_letter_reason = COALESCE(dead_letter_reason, 'Worker lease expired after max retries.'),
+    locked_at = NULL,
+    lock_expires_at = NULL,
+    updated_at = now()
+  WHERE status = 'claimed'
+    AND lock_expires_at < now()
+    AND retry_count + 1 >= max_retries;
+
   SELECT * INTO claimed_job
   FROM public.extraction_jobs
   WHERE (
@@ -121,10 +140,14 @@ BEGIN
     RETURN NULL;
   END IF;
 
+  v_was_expired_lease := (claimed_job.status = 'claimed');
+  v_next_retry_count := CASE WHEN v_was_expired_lease THEN claimed_job.retry_count + 1 ELSE claimed_job.retry_count END;
+
   UPDATE public.extraction_jobs
   SET
     status = 'claimed',
     attempt_id = claimed_job.attempt_id + 1,
+    retry_count = v_next_retry_count,
     worker_id = p_worker_id,
     locked_at = now(),
     lock_expires_at = now() + make_interval(secs => GREATEST(30, p_lease_seconds)),
@@ -136,7 +159,7 @@ BEGIN
 END;
 $$;
 
--- Complete an extraction job only if the worker's fencing token (attempt_id) matches
+-- Complete an extraction job only if the worker's fencing token (attempt_id) matches.
 CREATE OR REPLACE FUNCTION public.complete_extraction_job(
   p_job_id UUID,
   p_attempt_id BIGINT,
@@ -151,25 +174,42 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
 DECLARE
+  existing_job public.extraction_jobs%ROWTYPE;
   updated_job public.extraction_jobs%ROWTYPE;
+  v_next_retry_count INTEGER;
+  v_final_status TEXT;
 BEGIN
   IF p_status NOT IN ('completed', 'failed_retryable', 'dead_letter', 'awaiting_password') THEN
     RAISE EXCEPTION 'Invalid job completion status: %', p_status USING ERRCODE = '22023';
   END IF;
 
+  SELECT * INTO existing_job
+  FROM public.extraction_jobs
+  WHERE id = p_job_id
+    AND attempt_id = p_attempt_id
+    AND status = 'claimed'
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Stale or invalid job attempt_id for job %', p_job_id USING ERRCODE = '40001';
+  END IF;
+
+  v_next_retry_count := CASE
+    WHEN p_status IN ('failed_retryable', 'dead_letter') THEN existing_job.retry_count + 1
+    ELSE existing_job.retry_count
+  END;
+
+  v_final_status := CASE
+    WHEN p_status = 'failed_retryable' AND v_next_retry_count >= existing_job.max_retries THEN 'dead_letter'
+    ELSE p_status
+  END;
+
   UPDATE public.extraction_jobs
   SET
-    status = CASE
-      WHEN p_status = 'failed_retryable' AND retry_count + 1 >= max_retries THEN 'dead_letter'
-      ELSE p_status
-    END,
-    retry_count = CASE
-      WHEN p_status IN ('failed_retryable', 'dead_letter') THEN retry_count + 1
-      ELSE retry_count
-    END,
+    status = v_final_status,
+    retry_count = v_next_retry_count,
     dead_letter_reason = CASE
-      WHEN p_status = 'dead_letter' OR (p_status = 'failed_retryable' AND retry_count + 1 >= max_retries)
-        THEN p_error_message
+      WHEN v_final_status = 'dead_letter' THEN p_error_message
       ELSE dead_letter_reason
     END,
     artifact_storage_path = COALESCE(p_artifact_storage_path, artifact_storage_path),
@@ -177,16 +217,50 @@ BEGIN
     locked_at = NULL,
     lock_expires_at = NULL,
     updated_at = now()
-  WHERE id = p_job_id
-    AND attempt_id = p_attempt_id
-    AND status = 'claimed'
+  WHERE id = existing_job.id
   RETURNING * INTO updated_job;
 
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'Stale or invalid job attempt_id for job %', p_job_id USING ERRCODE = '40001';
-  END IF;
-
   RETURN updated_job;
+END;
+$$;
+
+-- Requeue a job paused in awaiting_password once the CA supplies the PDF password.
+CREATE OR REPLACE FUNCTION public.requeue_password_extraction_job(
+  p_firm_id UUID,
+  p_document_id UUID
+)
+RETURNS SETOF public.extraction_jobs
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+  RETURN QUERY
+  UPDATE public.extraction_jobs
+  SET
+    status = 'queued',
+    locked_at = NULL,
+    lock_expires_at = NULL,
+    updated_at = now()
+  WHERE firm_id = p_firm_id
+    AND document_id = p_document_id
+    AND status = 'awaiting_password'
+  RETURNING *;
+END;
+$$;
+
+-- Delete expired ephemeral PDF password rows and return their vault_secret_ids for Vault purge.
+CREATE OR REPLACE FUNCTION public.cleanup_expired_document_passwords()
+RETURNS TABLE(document_id UUID, vault_secret_id UUID)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+  RETURN QUERY
+  DELETE FROM public.document_password_secrets
+  WHERE expires_at <= now()
+  RETURNING document_password_secrets.document_id, document_password_secrets.vault_secret_id;
 END;
 $$;
 
@@ -205,3 +279,9 @@ GRANT EXECUTE ON FUNCTION public.claim_extraction_job(TEXT, INTEGER) TO service_
 
 REVOKE ALL ON FUNCTION public.complete_extraction_job(UUID, BIGINT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.complete_extraction_job(UUID, BIGINT, TEXT, TEXT, TEXT, TEXT) TO service_role;
+
+REVOKE ALL ON FUNCTION public.requeue_password_extraction_job(UUID, UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.requeue_password_extraction_job(UUID, UUID) TO service_role;
+
+REVOKE ALL ON FUNCTION public.cleanup_expired_document_passwords() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.cleanup_expired_document_passwords() TO service_role;

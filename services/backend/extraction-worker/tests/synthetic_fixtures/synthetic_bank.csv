@@ -1,0 +1,5 @@
+Date,Narration,Debit,Credit,Balance
+01/04/2025,Opening Balance,0,0,50000.00
+15/04/2025,Salary Credit,0,100000.00,150000.00
+20/04/2025,Rent Payment,25000.00,0,125000.00
+Total,,25000.00,100000.00,125000.00

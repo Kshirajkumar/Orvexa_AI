@@ -15,17 +15,26 @@ test('canonical_record.schema.json defines normalized bbox and provenance contra
   assert.deepEqual(schema.properties.source.properties.page_rotation.enum, [0, 90, 180, 270]);
 });
 
-test('extraction_pipeline_v2.sql defines tenant-scoped job queue, fencing tokens, and AWAITING_PASSWORD state', () => {
+test('extraction_pipeline_v2.sql defines tenant-scoped job queue, lease-expiry retry increments, requeue, cleanup, and reconciliation retries', () => {
   const sqlPath = path.join(__dirname, '..', 'db', 'extraction_pipeline_v2.sql');
   const sql = fs.readFileSync(sqlPath, 'utf8');
   assert.match(sql, /AWAITING_PASSWORD/);
   assert.match(sql, /UNIQUE\s*\(\s*firm_id\s*,\s*document_id\s*,\s*pipeline_version\s*,\s*stage\s*,\s*config_hash\s*\)/i);
   assert.match(sql, /FOR UPDATE SKIP LOCKED/i);
   assert.match(sql, /attempt_id BIGINT/i);
-  assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.reconciliation_jobs/i);
+  assert.match(sql, /v_was_expired_lease/);
+  assert.match(sql, /v_next_retry_count/);
+  assert.match(sql, /Worker lease expired after max retries/i);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.requeue_password_extraction_job/i);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.cleanup_expired_document_passwords/i);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.reconciliation_jobs[\s\S]*retry_count INTEGER[\s\S]*dead_letter_reason TEXT/i);
   assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.document_password_secrets/i);
   assert.match(sql, /REVOKE ALL ON FUNCTION public\.claim_extraction_job\(TEXT, INTEGER\) FROM PUBLIC, anon, authenticated/i);
   assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.claim_extraction_job\(TEXT, INTEGER\) TO service_role/i);
   assert.match(sql, /REVOKE ALL ON FUNCTION public\.complete_extraction_job\(UUID, BIGINT, TEXT, TEXT, TEXT, TEXT\) FROM PUBLIC, anon, authenticated/i);
   assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.complete_extraction_job\(UUID, BIGINT, TEXT, TEXT, TEXT, TEXT\) TO service_role/i);
+  assert.match(sql, /REVOKE ALL ON FUNCTION public\.requeue_password_extraction_job\(UUID, UUID\) FROM PUBLIC, anon, authenticated/i);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.requeue_password_extraction_job\(UUID, UUID\) TO service_role/i);
+  assert.match(sql, /REVOKE ALL ON FUNCTION public\.cleanup_expired_document_passwords\(\) FROM PUBLIC, anon, authenticated/i);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.cleanup_expired_document_passwords\(\) TO service_role/i);
 });
