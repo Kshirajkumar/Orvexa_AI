@@ -3,7 +3,7 @@ import { Icon } from '../components/Icon';
 import { useAppState, useDispatch } from '../state/store';
 import { allTasks, missing } from '../lib/domain';
 import { money, sum } from '../lib/format';
-import { createClient, deleteClient, fetchClientPortalAccess, fetchStorageCleanupJob, fetchStorageCleanupJobs, inviteClientToPortal, retryStorageCleanupJob, revokeClientPortalAccess, sendClientPortalLinkToTelegram, updateClient, updateClientPortalAccess, type StorageCleanupJob } from '../lib/api';
+import { BACKEND_CONNECTING_MESSAGE, createClient, deleteClient, fetchClientPortalAccess, fetchStorageCleanupJob, fetchStorageCleanupJobs, inviteClientToPortal, retryStorageCleanupJob, revokeClientPortalAccess, sendClientPortalLinkToTelegram, updateClient, updateClientPortalAccess, type StorageCleanupJob } from '../lib/api';
 import { ClientFormCard, type ClientFormValues } from '../components/ClientFormCard';
 import { emitToast } from '../lib/toast';
 import { FilingTypePicker } from '../components/FilingTypePicker';
@@ -32,8 +32,6 @@ export function ClientsPage() {
   const [selectedClient, setSelectedClient] = React.useState<(typeof s.clients)[number] | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState('');
-  const [portalNotice, setPortalNotice] = React.useState('');
-  const [portalNoticeClientId, setPortalNoticeClientId] = React.useState('');
   const [editingClient, setEditingClient] = React.useState(false);
   const [editSaving, setEditSaving] = React.useState(false);
   const [editError, setEditError] = React.useState('');
@@ -46,17 +44,17 @@ export function ClientsPage() {
   const [cleanupSuccess, setCleanupSuccess] = React.useState('');
   const [portalAccessEnabled, setPortalAccessEnabled] = React.useState(false);
   const [portalAccessLoading, setPortalAccessLoading] = React.useState(false);
+  const [portalAccessRetry, setPortalAccessRetry] = React.useState(0);
   const [portalActionLoading, setPortalActionLoading] = React.useState(false);
   const [portalInviteLink, setPortalInviteLink] = React.useState('');
   const [portalMessage, setPortalMessage] = React.useState('');
   const [portalError, setPortalError] = React.useState('');
-  const [portalStatus, setPortalStatus] = React.useState<'account_created' | 'invitation_pending' | 'invitation_expired' | 'paused' | 'revoked' | 'pending' | 'not_started'>('not_started');
-  const [portalCardStates, setPortalCardStates] = React.useState<Record<string, { status: 'account_created' | 'invitation_pending' | 'invitation_expired' | 'paused' | 'revoked' | 'not_started' | 'unavailable'; link: string | null }>>({});
-  const [portalCardCopied, setPortalCardCopied] = React.useState('');
+  const [portalStatus, setPortalStatus] = React.useState<'account_created' | 'invitation_pending' | 'invitation_expired' | 'paused' | 'revoked' | 'pending' | 'not_started' | 'unavailable'>('pending');
   const [portalTelegramLinked, setPortalTelegramLinked] = React.useState(false);
   const [portalTelegramLoading, setPortalTelegramLoading] = React.useState(false);
   const [editForm, setEditForm] = React.useState({ name: '', entityType: 'Individual', pan: '', gstin: '', phone: '', email: '', countryId: '', filingTypes: [] as string[] });
   const [form, setForm] = React.useState<ClientFormValues>({ name: '', entityType: 'Individual', pan: '', gstin: '', phone: '', email: '', countryId: '', filingTypes: [] });
+  const cleanupConnectionUnavailable = cleanupError === BACKEND_CONNECTING_MESSAGE;
   const update = (key: keyof ClientFormValues, value: string | string[]) => setForm(prev => ({ ...prev, [key]: value }));
   const loadCleanupJobs = React.useCallback(async () => {
     setCleanupLoading(true);
@@ -74,9 +72,17 @@ export function ClientsPage() {
     void loadCleanupJobs();
   }, [loadCleanupJobs]);
   React.useEffect(() => {
+    if (!cleanupConnectionUnavailable) return undefined;
+    const timer = window.setTimeout(() => { void loadCleanupJobs(); }, 15000);
+    return () => window.clearTimeout(timer);
+  }, [cleanupConnectionUnavailable, loadCleanupJobs]);
+  React.useEffect(() => {
     let disposed = false;
     if (!selectedClient) return undefined;
     setPortalAccessLoading(true);
+    setPortalStatus('pending');
+    setPortalAccessEnabled(false);
+    setPortalTelegramLinked(false);
     setPortalMessage('');
     setPortalError('');
     setPortalInviteLink('');
@@ -90,31 +96,37 @@ export function ClientsPage() {
         }
       })
       .catch(err => {
-        if (!disposed) setPortalError(err instanceof Error ? err.message : 'Could not load portal access.');
+        if (!disposed) {
+          setPortalStatus('unavailable');
+          setPortalError(err instanceof Error ? err.message : 'Could not load portal access.');
+        }
       })
       .finally(() => {
         if (!disposed) setPortalAccessLoading(false);
       });
     return () => { disposed = true; };
-  }, [selectedClient?.id]);
+  }, [selectedClient?.id, portalAccessRetry]);
   React.useEffect(() => {
-    let disposed = false;
-    if (!s.clients.length) {
-      setPortalCardStates({});
-      return () => { disposed = true; };
-    }
-    Promise.all(s.clients.map(async client => {
-      try {
-        const access = await fetchClientPortalAccess(client.id);
-        return [client.id, { status: access.status === 'account_created' || access.status === 'invitation_expired' || access.status === 'invitation_pending' || access.status === 'paused' || access.status === 'revoked' ? access.status : 'not_started', link: access.portalLink }] as const;
-      } catch {
-        return [client.id, { status: 'unavailable', link: null }] as const;
-      }
-    })).then(entries => {
-      if (!disposed) setPortalCardStates(Object.fromEntries(entries));
-    });
-    return () => { disposed = true; };
-  }, [s.clients]);
+    if (!selectedClient || portalStatus !== 'unavailable' || !portalError) return undefined;
+    const timer = window.setTimeout(() => {
+      setPortalStatus('pending');
+      setPortalAccessLoading(true);
+      setPortalError('');
+      setPortalAccessRetry(retry => retry + 1);
+    }, 15000);
+    return () => window.clearTimeout(timer);
+  }, [selectedClient?.id, portalStatus, portalError]);
+
+  function openClientDetails(client: (typeof s.clients)[number]) {
+    setPortalAccessLoading(true);
+    setPortalStatus('pending');
+    setPortalAccessEnabled(false);
+    setPortalTelegramLinked(false);
+    setPortalMessage('');
+    setPortalError('');
+    setPortalInviteLink('');
+    setSelectedClient(client);
+  }
 
   async function inviteSelectedClientToPortal() {
     if (!selectedClient || portalActionLoading) return;
@@ -126,7 +138,6 @@ export function ClientsPage() {
       const result = await inviteClientToPortal(selectedClient.id);
       setPortalInviteLink(result.link);
       setPortalStatus(result.status === 'account_created' ? 'account_created' : 'invitation_pending');
-      setPortalCardStates(previous => ({ ...previous, [selectedClient.id]: { status: result.status === 'account_created' ? 'account_created' : 'invitation_pending', link: result.link } }));
       setPortalMessage(result.status === 'account_created'
         ? `This client already has a portal account. Use the normal portal link to sign in.`
         : `A private invitation for ${result.email} is ready. The same link will be reused until the client creates their account.`);
@@ -177,7 +188,6 @@ export function ClientsPage() {
       await revokeClientPortalAccess(selectedClient.id);
       setPortalAccessEnabled(false);
       setPortalStatus('revoked');
-      setPortalCardStates(previous => ({ ...previous, [selectedClient.id]: { status: 'revoked', link: null } }));
       setPortalMessage('Portal access was revoked and the old client portal account was deleted. Create a new secure account link when you are ready to invite this client again.');
     } catch (err) {
       setPortalError(err instanceof Error ? err.message : 'Could not revoke portal access.');
@@ -197,7 +207,6 @@ export function ClientsPage() {
       const result = await updateClientPortalAccess(selectedClient.id, action);
       setPortalAccessEnabled(action === 'resume');
       setPortalStatus(action === 'resume' ? 'account_created' : 'paused');
-      setPortalCardStates(previous => ({ ...previous, [selectedClient.id]: { status: action === 'resume' ? 'account_created' : 'paused', link: action === 'resume' ? 'https://getorvexa.in/portal' : null } }));
       setPortalInviteLink(action === 'resume' ? 'https://getorvexa.in/portal' : '');
       setPortalMessage(action === 'pause'
         ? 'Portal access is paused. The client account and documents are preserved; sign-in and uploads are blocked until you resume access.'
@@ -215,12 +224,6 @@ export function ClientsPage() {
     try {
       const saved: any = await createClient(form as any);
       if (!saved) throw new Error('Could not save client.');
-      setPortalNotice(saved.portalInvitation?.link
-        ? `Client created. A one-time portal invitation is ready for ${saved.email} and expires in 30 days.`
-        : 'Client created. Add an email address later to enable the secure client portal.');
-      setPortalNoticeClientId(saved.id);
-      if (saved.portalInvitation?.link) setPortalInviteLink(saved.portalInvitation.link);
-      setPortalCardStates(previous => ({ ...previous, [saved.id]: { status: saved.portalInvitation?.link ? 'invitation_pending' : 'not_started', link: saved.portalInvitation?.link || null } }));
       dispatch({ type: 'ADD_CLIENT', client: { id: saved.id, name: saved.name, entityType: saved.entity_type || form.entityType, short: saved.name.slice(0, 3).toUpperCase(), city: 'Local', country: saved.country_name || 'Selected country', countryId: saved.country_id || form.countryId, cur: saved.currency_code || 'INR', gstin: saved.gstin || '', pan: saved.pan || '', svc: saved.filing_types || form.filingTypes, filingTypes: saved.filing_types || form.filingTypes, contact: saved.email || '', phone: saved.phone || '', fee: 0, tone: 'blue', alias: [] } });
       setShowAdd(false); setForm({ name: '', entityType: 'Individual', pan: '', gstin: '', phone: '', email: '', countryId: '', filingTypes: [] });
       emitToast({ kind: 'success', title: 'Client created', message: `${saved.name} was added to your practice.`, eventType: 'client.created', entityType: 'client', entityId: saved.id });
@@ -255,10 +258,7 @@ export function ClientsPage() {
           completed_at: null,
           message: `Deletion of ${deleted.name} and its cloud files is queued.`
         }, ...previous.filter(job => job.id !== deletionJobId)]);
-        setPortalNotice('');
         setCleanupError('');
-      } else {
-        setPortalNotice(`${deleted.name} was removed from demo data.`);
       }
       setDeleteConfirm(false);
       setEditingClient(false);
@@ -357,11 +357,9 @@ export function ClientsPage() {
   return (
     <>
       <div className="ph" data-tour="clients-intro"><div><p>Everyone you file for, with their services and current workload.</p></div><button className="btn pri" onClick={() => setShowAdd(true)}>+ Add client</button></div>
-      {(cleanupJobs.length > 0 || cleanupError) && <div className="vault-lifecycle-panel card" aria-label="Client cleanup jobs">
+      {(cleanupJobs.length > 0 || (cleanupError && !cleanupConnectionUnavailable)) && <div className="vault-lifecycle-panel card" aria-label="Client cleanup jobs">
         <div><b>Client cloud cleanup</b><small>Deletion is queued in Supabase; it retries automatically if Storage is temporarily unavailable.</small></div>
-        {cleanupError && (cleanupError.startsWith('Connecting to the backend')
-          ? <div className="ob-notice" role="status"><span>{cleanupError}</span><button className="btn sm" onClick={() => void loadCleanupJobs()} disabled={cleanupLoading}>{cleanupLoading ? 'Connecting…' : 'Retry'}</button></div>
-          : <span className="ob-error" role="alert">{cleanupError}</span>)}
+        {cleanupError && !cleanupConnectionUnavailable && <span className="ob-error" role="alert">{cleanupError}</span>}
         {cleanupSuccess && <span className="ob-success" role="status">{cleanupSuccess}</span>}
         {cleanupJobs.map(job => <div className="vault-cleanup-row" key={job.id} role="status">
           <span><b>{job.message}</b><small>Status: {job.status}</small>{job.error_message && job.status !== 'completed' && <small className="ob-error">Reason: {job.error_message}</small>}</span>
@@ -381,7 +379,7 @@ export function ClientsPage() {
           const pct = mine.length ? Math.round((sum(mine, (x) => x.done) / sum(mine, (x) => x.total)) * 100) : 0;
           const m = missing(s.checks, c.id).length;
           return (
-            <div key={c.id} className={`card ccard${portalCardStates[c.id]?.status === 'invitation_pending' ? ' portal-pending' : portalCardStates[c.id]?.status === 'invitation_expired' ? ' portal-expired' : portalCardStates[c.id]?.status === 'paused' || portalCardStates[c.id]?.status === 'revoked' ? ' portal-paused' : ''}`}>
+            <div key={c.id} className="card ccard">
               <div className="row">
                 <span className="av lg" style={{ ['--t' as any]: c.tone }}>{c.short.slice(0, 2).toUpperCase()}</span>
                 <div style={{ minWidth: 0 }}><b>{c.name}</b><div className="mut" style={{ fontSize: 12 }}>{c.city}, {c.country}</div></div>
@@ -396,16 +394,8 @@ export function ClientsPage() {
               <div className="bar"><i style={{ width: pct + '%' }} /></div>
               <div className="row" style={{ margin: '12px 0', flexWrap: 'wrap', gap: 6 }}>
                 {m ? <span className="chip amber">{m} documents missing</span> : <span className="chip green">All documents received</span>}
-                {portalCardStates[c.id]?.status === 'invitation_pending' && <span className="chip portal-card-chip">Portal setup pending</span>}
-                {portalCardStates[c.id]?.status === 'invitation_expired' && <span className="chip portal-card-chip">Portal invite expired</span>}
-                {portalCardStates[c.id]?.status === 'account_created' && <span className="chip green">Portal created & connected</span>}
-                {portalCardStates[c.id]?.status === 'paused' && <span className="chip amber">Portal temporarily paused</span>}
-                {portalCardStates[c.id]?.status === 'revoked' && <span className="chip amber">Portal revoked · new account required</span>}
-                {portalCardStates[c.id]?.status === 'unavailable' && <span className="chip amber">Portal status unavailable</span>}
               </div>
-              {portalCardStates[c.id]?.link && <div className="portal-card-link"><input value={portalCardStates[c.id].link || ''} readOnly aria-label={`${c.name} portal link`} onFocus={event => event.currentTarget.select()} /><button className="btn xs" onClick={() => { void navigator.clipboard.writeText(portalCardStates[c.id].link || ''); setPortalCardCopied(c.id); window.setTimeout(() => setPortalCardCopied(current => current === c.id ? '' : current), 1400); }}>{portalCardCopied === c.id ? 'Copied' : 'Copy link'}</button></div>}
-              {portalNoticeClientId === c.id && portalNotice && <div className="client-created-invite" role="status"><span className="client-created-invite-icon"><Icon name="check" size={13} /></span><div><b>Client created</b><span>{portalNotice}</span></div></div>}
-              <div className="row"><button className="btn sm" onClick={() => setSelectedClient(c)}>View details</button><button className="btn sm" onClick={() => { dispatch({ type: 'WA_CLIENT', id: c.id }); dispatch({ type: 'GO', page: 'whatsapp' }); }}><Icon name="chat" size={13} />Chat</button></div>
+              <div className="row"><button className="btn sm" onClick={() => openClientDetails(c)}>View details</button><button className="btn sm" onClick={() => { dispatch({ type: 'WA_CLIENT', id: c.id }); dispatch({ type: 'GO', page: 'whatsapp' }); }}><Icon name="chat" size={13} />Chat</button></div>
             </div>
           );
         })}
@@ -440,12 +430,12 @@ export function ClientsPage() {
             <div className="client-details-section client-portal-access">
               <span className="eyebrow">Secure client portal</span>
               <p>Clients upload documents here. Files are stored in the configured private Supabase Storage bucket.</p>
-              {portalAccessLoading && <div className="portal-access-skeleton" aria-busy="true" aria-label="Checking client portal access"><span /><span /><span /></div>}
-              {portalError && <div className="ob-error" role="alert">{portalError}</div>}
+              {portalAccessLoading && <div className="portal-access-skeleton" role="status" aria-busy="true" aria-label="Checking client portal access"><div><i /><span /></div><span /><span /><small>Checking this client’s portal access…</small></div>}
+              {portalError && <div className="ob-error portal-check-error" role="alert"><span>{portalError}</span><button className="btn sm" onClick={() => { setPortalStatus('pending'); setPortalAccessLoading(true); setPortalError(''); setPortalAccessRetry(retry => retry + 1); }}>Retry</button></div>}
               {portalMessage && <div className="portal-success-message" role="status">{portalMessage}</div>}
               <div className={`row${portalAccessLoading ? ' portal-controls-hidden' : ''}`}>
                 <span className={`chip ${portalStatus === 'account_created' ? 'green' : portalStatus === 'invitation_pending' ? 'portal-card-chip' : 'amber'}`}>
-                  {portalAccessLoading ? 'Checking access…' : portalStatus === 'account_created' ? 'Portal account created' : portalStatus === 'paused' ? 'Portal temporarily paused' : portalStatus === 'revoked' ? 'Portal revoked · new account required' : portalStatus === 'invitation_pending' ? 'Invitation pending' : portalStatus === 'invitation_expired' ? 'Invitation expired' : 'Invitation required'}
+                  {portalStatus === 'account_created' ? 'Portal account created' : portalStatus === 'paused' ? 'Portal temporarily paused' : portalStatus === 'revoked' ? 'Portal revoked · new account required' : portalStatus === 'invitation_pending' ? 'Invitation pending' : portalStatus === 'invitation_expired' ? 'Invitation expired' : portalStatus === 'unavailable' ? 'Portal status unavailable' : 'Invitation required'}
                 </span>
                 <span className="sp" />
                 <button className="btn sm" disabled={portalTelegramLoading || portalActionLoading || !portalTelegramLinked} onClick={() => void sendPortalLinkToTelegram()} title={!portalTelegramLinked ? 'Link this client to Telegram first' : undefined}>{portalTelegramLoading ? 'Sending…' : 'Send via Telegram'}</button>
