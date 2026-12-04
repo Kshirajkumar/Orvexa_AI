@@ -20,6 +20,7 @@ const { getOwnedClientIds } = require('../lib/ownership');
 const { getSupabaseConfigurationMessage } = require('../lib/supabaseErrors');
 const { verifyWhatsAppWebhookSignature } = require('../lib/whatsappWebhookSecurity');
 const { isoDateTimeOffset } = require('../lib/dateDefaults');
+const { findUniquePhoneMatch } = require('../lib/whatsappMatching');
 
 const WA_ACCESS_TOKEN = process.env.WHATSAPP_ACCESS_TOKEN;
 const WA_PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID;
@@ -150,59 +151,81 @@ router.post('/webhook', async (req, res) => {
 
   try {
     const body = req.body;
-    if (!body?.entry?.[0]?.changes?.[0]?.value?.messages) return;
+    if (!Array.isArray(body?.entry)) return;
 
-    const msgData = body.entry[0].changes[0].value;
-    const messages = msgData.messages;
-    const contacts = msgData.contacts || [];
+    for (const entry of body.entry) {
+      for (const change of Array.isArray(entry?.changes) ? entry.changes : []) {
+        const msgData = change?.value || {};
+        const messages = Array.isArray(msgData.messages) ? msgData.messages : [];
+        const contacts = Array.isArray(msgData.contacts) ? msgData.contacts : [];
 
-    for (const msg of messages) {
-      const senderPhone = msg.from;
-      const senderName = contacts.find(c => c.wa_id === msg.from)?.profile?.name || senderPhone;
-      const msgType = msg.type; // text, image, document, audio
+        for (const msg of messages) {
+          try {
+            const senderPhone = typeof msg?.from === 'string' ? msg.from : '';
+            if (!senderPhone || typeof msg?.id !== 'string') continue;
+            const senderName = contacts.find(c => c.wa_id === senderPhone)?.profile?.name || senderPhone;
+            const msgType = msg.type;
 
-      let bodyText = '';
-      let mediaUrl = null;
-      let mediaType = 'text';
+            let bodyText = '';
+            let mediaType = 'text';
+            if (msg.type === 'text') bodyText = msg.text?.body || '';
+            if (msg.type === 'document') { mediaType = 'document'; bodyText = msg.document?.filename || 'Document'; }
+            if (msg.type === 'image') { mediaType = 'image'; bodyText = msg.image?.caption || 'Image'; }
 
-      if (msg.type === 'text') bodyText = msg.text?.body || '';
-      if (msg.type === 'document') { mediaType = 'document'; bodyText = msg.document?.filename || 'Document'; }
-      if (msg.type === 'image') { mediaType = 'image'; bodyText = msg.image?.caption || 'Image'; }
+            let clientId = null;
+            let clientName = null;
+            if (isConnected) {
+              const { data: clients, error: clientError } = await supabase
+                .from('clients')
+                .select('id, name, phone')
+                .is('deletion_requested_at', null);
+              if (clientError) throw clientError;
+              const matched = findUniquePhoneMatch(clients, senderPhone);
+              if (matched) {
+                clientId = matched.id;
+                clientName = matched.name;
+              }
+            }
 
-      console.log(`[WhatsApp] Processing inbound message ${msg.id || '(no id)'}.`);
+            const inboundLog = {
+              client_id: clientId,
+              sender_phone: senderPhone,
+              sender_name: senderName,
+              direction: 'inbound',
+              message_type: mediaType,
+              body: bodyText,
+              wa_message_id: msg.id,
+              status: 'received'
+            };
+            let insertedInbound = true;
+            if (isConnected) {
+              const { data: saved, error: logError } = await supabase
+                .from('whatsapp_messages')
+                .upsert([inboundLog], { onConflict: 'wa_message_id', ignoreDuplicates: true })
+                .select('id');
+              if (logError && logError.code !== '23505') throw logError;
+              insertedInbound = !logError && (!Array.isArray(saved) || saved.length > 0);
+            }
+            if (!insertedInbound) continue;
 
-      // Find client by phone number in Supabase
-      let clientId = null, clientName = null;
-      if (isConnected) {
-        const cleanPhone = senderPhone.replace(/\D/g, '');
-        const { data: clientData, error: clientError } = await supabase
-          .from('clients').select('id, name').ilike('phone', `%${cleanPhone}%`).single();
-        if (clientError && clientError.code !== 'PGRST116') throw clientError;
-        if (clientData) { clientId = clientData.id; clientName = clientData.name; }
-      }
+            const replyText = buildAutoReply(msgType, bodyText, clientName);
+            await sendWhatsAppMessage(senderPhone, replyText);
 
-      // Save inbound message to Supabase
-      const inboundLog = {
-        client_id: clientId, sender_phone: senderPhone, sender_name: senderName,
-        direction: 'inbound', message_type: mediaType, body: bodyText,
-        wa_message_id: msg.id, status: 'received'
-      };
-      if (isConnected) {
-        const { error: logError } = await supabase.from('whatsapp_messages').insert([inboundLog]);
-        if (logError) throw logError;
-      }
-
-      // Compose smart auto-reply
-      const replyText = buildAutoReply(msgType, bodyText, clientName);
-      await sendWhatsAppMessage(senderPhone, replyText);
-
-      // Save outbound reply to Supabase
-      if (isConnected) {
-        const { error: replyLogError } = await supabase.from('whatsapp_messages').insert([{
-          client_id: clientId, sender_phone: 'TaxFlow Bot', sender_name: 'TaxFlow AI Assistant',
-          direction: 'outbound', message_type: 'text', body: replyText, status: 'sent'
-        }]);
-        if (replyLogError) throw replyLogError;
+            if (isConnected) {
+              await supabase.from('whatsapp_messages').insert([{
+                client_id: clientId,
+                sender_phone: 'Orvexa Bot',
+                sender_name: 'Orvexa AI Assistant',
+                direction: 'outbound',
+                message_type: 'text',
+                body: replyText,
+                status: 'sent'
+              }]);
+            }
+          } catch (messageError) {
+            console.error('[WhatsApp] Inbound message failed:', messageError.message);
+          }
+        }
       }
     }
   } catch (err) {
@@ -290,13 +313,13 @@ function buildAutoReply(msgType, bodyText, clientName) {
 
   const lowerBody = bodyText.toLowerCase();
   if (lowerBody.includes('deadline') || lowerBody.includes('due date') || lowerBody.includes('last date')) {
-    return `${greeting}📅 Please check with your CA for your specific filing deadlines. General deadlines:\n• GSTR-3B: 20th of each month\n• GSTR-1: 11th of each month\n• ITR: use the configured deadline for the current assessment year\nFor more info, reply or call us.`;
+    return `${greeting}📅 Please check with your CA for deadlines that apply to your filing scheme and assessment year.`;
   }
   if (lowerBody.includes('invoice') || lowerBody.includes('gst') || lowerBody.includes('bill')) {
     return `${greeting}📄 Please attach your invoice/bill image or PDF and we'll process it for you right away!`;
   }
 
-  return `${greeting}Thank you for contacting TaxFlow AI. Your message has been received and your CA will respond shortly. For urgent matters, please call directly. 🙏`;
+  return `${greeting}Thank you for contacting Orvexa. Your message has been received and your CA will respond shortly. For urgent matters, please call directly. 🙏`;
 }
 
 async function sendWhatsAppMessage(toPhone, text) {
@@ -306,7 +329,8 @@ async function sendWhatsAppMessage(toPhone, text) {
     throw error;
   }
   try {
-    const response = await fetch(`https://graph.facebook.com/v18.0/${encodeURIComponent(WA_PHONE_NUMBER_ID)}/messages`, {
+    const graphVersion = process.env.WHATSAPP_GRAPH_API_VERSION || 'v22.0';
+    const response = await fetch(`https://graph.facebook.com/${graphVersion}/${encodeURIComponent(WA_PHONE_NUMBER_ID)}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${WA_ACCESS_TOKEN}` },
       body: JSON.stringify({ messaging_product: 'whatsapp', to: toPhone, type: 'text', text: { body: text } })

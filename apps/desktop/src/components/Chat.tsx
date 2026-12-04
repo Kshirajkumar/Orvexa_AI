@@ -29,6 +29,7 @@ export function Chat() {
   const [isTyping, setIsTyping] = useState(false);
   const [fallbackProgress, setFallbackProgress] = useState<OpenRouterFallbackProgress | null>(null);
   const [mentionClient, setMentionClient] = useState<Client | null>(null);
+  const [pendingSend, setPendingSend] = useState<{ client: Client; text: string } | null>(null);
   const [mentionDismissed, setMentionDismissed] = useState(false);
   const [mentionActiveIdx, setMentionActiveIdx] = useState(0);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -98,37 +99,10 @@ export function Chat() {
     if (!q || isTyping) return;
 
     if (targetClient) {
-      const userMsg: Msg = {
-        id: MID++,
-        who: 'me',
-        html: `<span class="chat-mention-tag">@${escapeHtml(targetClient.name)}</span> ${escapeHtml(q)}`,
-        ts: new Date(),
-      };
-      setMsgs(current => [...current, userMsg]);
+      setPendingSend({ client: targetClient, text: q });
       setInput('');
       setMentionClient(null);
       setMentionDismissed(false);
-      setIsTyping(true);
-      setFallbackProgress(null);
-      try {
-        const channel = await deliverClientMessage(targetClient, q);
-        setMsgs(current => [...current, {
-          id: MID++,
-          who: 'ai',
-          html: `<span class="chat-sent-badge">✓ Message sent</span> to <b>${escapeHtml(targetClient.name)}</b> via ${escapeHtml(channel)}.<br /><span class="chat-sent-preview">"${escapeHtml(q)}"</span>`,
-          ts: new Date(),
-        }]);
-      } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : `Could not send message to ${targetClient.name}.`;
-        setMsgs(current => [...current, {
-          id: MID++,
-          who: 'ai',
-          html: `<b>Message not sent</b><br /><span class="chat-error-copy">${escapeHtml(message)}</span>`,
-          ts: new Date(),
-        }]);
-      } finally {
-        setIsTyping(false);
-      }
       return;
     }
 
@@ -181,6 +155,39 @@ export function Chat() {
     } finally {
       setIsTyping(false);
       setFallbackProgress(null);
+    }
+  }
+
+  async function confirmPendingSend() {
+    if (!pendingSend || isTyping) return;
+    const { client, text } = pendingSend;
+    setPendingSend(null);
+    const userMsg: Msg = {
+      id: MID++,
+      who: 'me',
+      html: `<span class="chat-mention-tag">@${escapeHtml(client.name)}</span> ${escapeHtml(text)}`,
+      ts: new Date(),
+    };
+    setMsgs(current => [...current, userMsg]);
+    setIsTyping(true);
+    try {
+      const channel = await deliverClientMessage(client, text);
+      setMsgs(current => [...current, {
+        id: MID++,
+        who: 'ai',
+        html: `<span class="chat-sent-badge">✓ Message sent</span> to <b>${escapeHtml(client.name)}</b> via ${escapeHtml(channel)}.<br /><span class="chat-sent-preview">"${escapeHtml(text)}"</span>`,
+        ts: new Date(),
+      }]);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : `Could not send message to ${client.name}.`;
+      setMsgs(current => [...current, {
+        id: MID++,
+        who: 'ai',
+        html: `<b>Message not sent</b><br /><span class="chat-error-copy">${escapeHtml(message)}</span>`,
+        ts: new Date(),
+      }]);
+    } finally {
+      setIsTyping(false);
     }
   }
 
@@ -255,6 +262,16 @@ export function Chat() {
                 </button>
               ))
             )}
+          </div>
+        )}
+        {pendingSend && (
+          <div className="chat-send-confirm" role="alertdialog" aria-label={`Confirm message to ${pendingSend.client.name}`}>
+            <div>
+              <b>Send to {pendingSend.client.name}?</b>
+              <small>{pendingSend.text}</small>
+            </div>
+            <button type="button" onClick={() => setPendingSend(null)}>Cancel</button>
+            <button type="button" className="pri" onClick={() => void confirmPendingSend()} disabled={isTyping}>Send</button>
           </div>
         )}
         <div className="ch-f-row">

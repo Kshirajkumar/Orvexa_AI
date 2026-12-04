@@ -27,6 +27,7 @@ const {
   sha256
 } = require('../lib/documentStorage');
 const { validatePurposeHeaders } = require('../lib/filingWorkflow');
+const { getLinkedPortalClientId } = require('../lib/portalAccountLink');
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const PORTAL_INVITE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{40,64}$/;
@@ -141,11 +142,21 @@ function getPortalClaimFailure(error) {
 
 async function consumeInvitationRateLimit(req, res, purpose) {
   try {
-    const result = await consume(`client-portal:${purpose}:${req.ip || 'unknown'}`, 12, 60 * 60);
-    if (result.allowed) return true;
-    res.set('Retry-After', String(result.retryAfterSeconds));
-    res.status(429).json({ success: false, message: 'Too many attempts. Please wait a while and try again.' });
-    return false;
+    const token = typeof req.body?.token === 'string' ? req.body.token : 'missing';
+    const tokenKey = crypto.createHash('sha256').update(token).digest('hex').slice(0, 32);
+    const perToken = await consume(`client-portal:${purpose}:token:${tokenKey}`, 10, 60 * 60);
+    if (!perToken.allowed) {
+      res.set('Retry-After', String(perToken.retryAfterSeconds));
+      res.status(429).json({ success: false, message: 'Too many attempts for this invitation. Please wait and try again.' });
+      return false;
+    }
+    const perIp = await consume(`client-portal:${purpose}:ip:${req.ip || 'unknown'}`, 300, 60 * 60);
+    if (!perIp.allowed) {
+      res.set('Retry-After', String(perIp.retryAfterSeconds));
+      res.status(429).json({ success: false, message: 'Too many attempts. Please wait a while and try again.' });
+      return false;
+    }
+    return true;
   } catch (error) {
     if (error instanceof RateLimiterUnavailableError) {
       res.status(error.status).json({ success: false, message: 'Portal sign-in protection is temporarily unavailable. Please try again shortly.' });
@@ -512,6 +523,14 @@ router.post('/invitations/register', async (req, res) => {
         if (existingUserError || !existingUser || !isClientAccount(existingUser)) {
           console.error('[Client Portal] Existing portal account lookup failed:', existingUserError?.message || 'Account metadata did not match.');
           return res.status(502).json({ success: false, message: 'The existing portal account could not be verified. Please contact your CA.' });
+        }
+        const linkedClientId = await getLinkedPortalClientId(supabase, existingUserId);
+        if (linkedClientId) {
+          return res.status(409).json({
+            success: false,
+            code: 'account_exists_sign_in',
+            message: 'This email already has a portal account linked to a client. Sign in with the existing password.',
+          });
         }
         const { data: updated, error: updateError } = await supabase.auth.admin.updateUserById(existingUserId, {
           password,

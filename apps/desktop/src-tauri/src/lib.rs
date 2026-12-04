@@ -1,7 +1,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 use tauri::Manager;
 use uuid::Uuid;
 
@@ -158,6 +158,7 @@ fn open_file_with_default_app(
     let canonical_open_dir = fs::canonicalize(&open_dir)
         .map_err(|error| format!("Could not verify the temporary document folder: {error}"))?;
     let safe_name = safe_file_name(&file_name)?;
+    ensure_allowed_open_extension(&safe_name)?;
     let destination = canonical_open_dir.join(format!("{}-{safe_name}", Uuid::new_v4()));
 
     let mut file = OpenOptions::new()
@@ -181,33 +182,16 @@ fn open_file_with_default_app(
         return Err(format!("No default application could open this file: {error}"));
     }
 
-    let cleanup_before = SystemTime::now()
-        .checked_sub(Duration::from_secs(7 * 24 * 60 * 60));
-    if let Some(cleanup_before) = cleanup_before {
-        match fs::read_dir(&canonical_open_dir) {
-            Ok(entries) => {
-                for entry in entries {
-                    match entry {
-                        Ok(entry) => match entry.metadata() {
-                            Ok(metadata) if metadata.is_file() => {
-                                if metadata.modified().is_ok_and(|modified| modified < cleanup_before)
-                                    && entry.file_name() != destination.file_name().unwrap_or_default()
-                                {
-                                    if let Err(error) = fs::remove_file(entry.path()) {
-                                        log::warn!("Could not remove an expired temporary open file: {error}");
-                                    }
-                                }
-                            }
-                            Ok(_) => {}
-                            Err(error) => log::warn!("Could not inspect a temporary open file: {error}"),
-                        },
-                        Err(error) => log::warn!("Could not inspect the temporary open-file cache: {error}"),
-                    }
-                }
+    let cleanup_path = destination.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(15 * 60));
+        for _ in 0..10 {
+            if fs::remove_file(&cleanup_path).is_ok() || !cleanup_path.exists() {
+                return;
             }
-            Err(error) => log::warn!("Could not inspect the temporary open-file cache: {error}"),
+            std::thread::sleep(Duration::from_secs(30));
         }
-    }
+    });
 
     Ok(())
 }
@@ -233,9 +217,23 @@ fn safe_file_name(value: &str) -> Result<String, String> {
     Ok(name)
 }
 
+fn ensure_allowed_open_extension(file_name: &str) -> Result<(), String> {
+    const ALLOWED: &[&str] = &["pdf", "png", "jpg", "jpeg", "webp", "csv", "xlsx", "xls", "doc", "docx", "txt"];
+    let extension = Path::new(file_name)
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .ok_or_else(|| "This file type cannot be opened from Orvexa.".to_string())?;
+    if ALLOWED.contains(&extension.as_str()) {
+        Ok(())
+    } else {
+        Err("This file type cannot be opened from Orvexa.".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{safe_file_name, validate_openrouter_key};
+    use super::{ensure_allowed_open_extension, safe_file_name, validate_openrouter_key};
 
     #[test]
     fn unsafe_document_names_cannot_become_path_components() {
@@ -250,6 +248,15 @@ mod tests {
         assert!(validate_openrouter_key("").is_err());
         assert!(validate_openrouter_key("not-an-openrouter-key").is_err());
         assert!(validate_openrouter_key(&format!("sk-or-v1-{}", "x".repeat(1024))).is_err());
+    }
+
+    #[test]
+    fn open_file_allowlist_rejects_executable_extensions() {
+        assert!(ensure_allowed_open_extension("invoice.pdf").is_ok());
+        assert!(ensure_allowed_open_extension("statement.XLSX").is_ok());
+        assert!(ensure_allowed_open_extension("payload.exe").is_err());
+        assert!(ensure_allowed_open_extension("script.cmd").is_err());
+        assert!(ensure_allowed_open_extension("document").is_err());
     }
 }
 

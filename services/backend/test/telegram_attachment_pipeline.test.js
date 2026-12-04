@@ -10,7 +10,16 @@ const { decryptPortalInviteToken, hashInviteToken } = require('../lib/clientPort
 const { getStorageObjectKey } = require('../lib/documentStorage');
 const telegramRouter = require('../routes/telegram');
 
-const tables = { clients: [], client_portal_access: [], client_portal_invites: [], user_profiles: [], telegram_link_tokens: [], telegram_messages: [], documents_metadata: [] };
+const tables = {
+  clients: [],
+  client_portal_access: [],
+  client_portal_invites: [],
+  user_profiles: [],
+  telegram_link_tokens: [],
+  telegram_messages: [],
+  documents_metadata: [],
+  document_file_activity: [],
+};
 const missingSchemaTables = new Set();
 
 function matches(row, filters) {
@@ -632,6 +641,9 @@ test('Cloud document endpoints download only owned private objects and expose th
   database.supabase.from = (table) => fakeQuery(table);
   database.supabase.rpc = async (functionName, args) => {
     if (functionName === 'begin_document_upload') return { data: 'upload-reservation-id', error: null };
+    if (functionName === 'consume_api_rate_limit') {
+      return { data: [{ allowed: true, retry_after_seconds: 0 }], error: null };
+    }
     if (functionName === 'create_document_metadata_if_client_active') {
       const document = { ...args.p_document };
       tables.documents_metadata.push(document);

@@ -24,6 +24,7 @@ const {
   sha256,
   uploadDocument
 } = require('../lib/documentStorage');
+const { consume, RateLimiterUnavailableError } = require('../lib/rateLimiter');
 
 function normalizeFileType(fileType, fileName) {
   const extension = String(fileName || '').split('.').pop().toLowerCase();
@@ -48,7 +49,13 @@ function matchesFileSignature(fileType, buffer) {
     case 'XLS':
     case 'DOC': return startsWith(0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1);
     case 'XLSX':
-    case 'DOCX': return startsWith(0x50, 0x4b, 0x03, 0x04);
+      return startsWith(0x50, 0x4b, 0x03, 0x04)
+        && buffer.includes(Buffer.from('xl/workbook.xml'))
+        && !buffer.includes(Buffer.from('vbaProject.bin'));
+    case 'DOCX':
+      return startsWith(0x50, 0x4b, 0x03, 0x04)
+        && buffer.includes(Buffer.from('[Content_Types].xml'))
+        && buffer.includes(Buffer.from('word/document.xml'));
     case 'CSV':
     case 'OTHER':
       try {
@@ -174,8 +181,9 @@ router.get('/:id', async (req, res) => {
       const { data, error } = await supabase
         .from('documents_metadata').select('*').eq('id', req.params.id)
         .is('deletion_requested_at', null)
-        .in('client_id', ownedClientIds.length ? ownedClientIds : ['00000000-0000-0000-0000-000000000000']).single();
+        .in('client_id', ownedClientIds.length ? ownedClientIds : ['00000000-0000-0000-0000-000000000000']).maybeSingle();
       if (error) throw error;
+      if (!data) return res.status(404).json({ success: false, message: 'Document not found' });
       if (data.source === 'Telegram') return res.status(404).json({ success: false, message: 'Document not found' });
       return res.json({ success: true, source: 'supabase', data });
     }
@@ -198,6 +206,20 @@ router.post('/', async (req, res) => {
   try {
     if (!isConnected || !supabase) {
       return res.status(503).json({ success: false, message: 'Cloud document storage is unavailable. Check the Supabase backend configuration and try again.' });
+    }
+    try {
+      const minuteLimit = await consume(`staff-document-upload:${req.user.id}`, 5, 60);
+      const dayLimit = await consume(`staff-document-upload-day:${req.user.id}`, 50, 86400);
+      if (!minuteLimit.allowed || !dayLimit.allowed) {
+        const retryAfterSeconds = !minuteLimit.allowed ? minuteLimit.retryAfterSeconds : dayLimit.retryAfterSeconds;
+        res.set('Retry-After', String(retryAfterSeconds));
+        return res.status(429).json({ success: false, message: 'Upload limit reached. Please wait before uploading again.' });
+      }
+    } catch (rateError) {
+      if (rateError instanceof RateLimiterUnavailableError) {
+        return res.status(rateError.status).json({ success: false, message: 'Upload protection is temporarily unavailable. Please try again shortly.' });
+      }
+      throw rateError;
     }
     const { clientId, fileName, fileType, category, fileBase64, source, assessmentYear } = req.body || {};
     if (typeof clientId !== 'string' || typeof fileName !== 'string' || !fileName.trim()) {
@@ -520,7 +542,7 @@ router.post('/:id/versions', async (req, res) => {
 router.patch('/:id', async (req, res) => {
   try {
     if (!isConnected || !supabase) return res.status(503).json({ success: false, message: 'Cloud document storage is unavailable.' });
-    const { fileName, category, assessmentYear } = req.body || {};
+    const { fileName, category, assessmentYear, updatedAt } = req.body || {};
     const allowedCategories = new Set(['GST', 'IncomeTax', 'ITR1', 'ITR2', 'Form16', 'BankStatement', 'Notice', 'TDS', 'Audit', 'General', 'Extracted', 'Generated']);
     if (fileName !== undefined && (typeof fileName !== 'string' || !fileName.trim())) {
       return res.status(400).json({ success: false, message: 'A valid file name is required.' });
@@ -537,7 +559,7 @@ router.patch('/:id', async (req, res) => {
     }
     const ownedClientIds = await getOwnedClientIds(req.user.id);
     const { data: document, error: lookupError } = await supabase.from('documents_metadata')
-      .select('id, client_id, source, storage_bucket, storage_object_path, file_type, vault_path')
+      .select('id, client_id, source, storage_bucket, storage_object_path, file_type, vault_path, updated_at')
       .eq('id', req.params.id)
       .is('deletion_requested_at', null)
       .in('client_id', ownedClientIds.length ? ownedClientIds : ['00000000-0000-0000-0000-000000000000'])
@@ -545,6 +567,9 @@ router.patch('/:id', async (req, res) => {
     if (lookupError) throw lookupError;
     if (!document || document.source === 'Telegram') return res.status(404).json({ success: false, message: 'Document not found.' });
     if (document.vault_path || !getCloudObject(document, req.user.id)) return res.status(409).json({ success: false, message: 'Migrate this document to private cloud storage before editing its details.' });
+    if (updatedAt !== undefined && updatedAt !== document.updated_at) {
+      return res.status(409).json({ success: false, code: 'document_updated', message: 'This document changed after you opened it. Refresh and try again.' });
+    }
 
     const updates = { updated_at: new Date().toISOString() };
     if (fileName !== undefined) {
@@ -559,6 +584,7 @@ router.patch('/:id', async (req, res) => {
     const { data, error } = await supabase.from('documents_metadata').update(updates)
       .eq('id', document.id)
       .eq('client_id', document.client_id)
+      .eq('updated_at', document.updated_at)
       .is('deletion_requested_at', null)
       .select('id, file_name, file_type, file_size_kb, category, assessment_year, created_at, updated_at')
       .single();
@@ -566,9 +592,11 @@ router.patch('/:id', async (req, res) => {
     return res.json({ success: true, source: 'supabase', data });
   } catch (error) {
     console.error(`[Documents] Metadata update failed for ${req.params.id}:`, error.message);
-    return res.status(error.code === 'P0002' ? 409 : 500).json({
+    const conflict = error.code === 'P0002' || error.code === 'PGRST116';
+    return res.status(conflict ? 409 : 500).json({
       success: false,
-      message: error.code === 'P0002' ? 'This document is being deleted and can no longer be edited.' : 'Document details could not be updated.'
+      code: conflict ? 'document_conflict' : undefined,
+      message: error.code === 'P0002' ? 'This document is being deleted and can no longer be edited.' : conflict ? 'This document changed after you opened it. Refresh and try again.' : 'Document details could not be updated.'
     });
   }
 });
@@ -587,7 +615,7 @@ router.get('/:id/versions/:versionId/file', async (req, res) => {
     if (!document || document.source === 'Telegram') return res.status(404).json({ success: false, message: 'Document version not found.' });
 
     const { data: version, error: versionError } = await supabase.from('document_versions')
-      .select('id, document_id, storage_bucket, storage_object_path, mime_type')
+      .select('id, document_id, storage_bucket, storage_object_path, mime_type, file_name, file_sha256, version_number')
       .eq('id', req.params.versionId)
       .eq('document_id', document.id)
       .maybeSingle();
@@ -600,6 +628,19 @@ router.get('/:id/versions/:versionId/file', async (req, res) => {
       documentId: document.id
     })) return res.status(404).json({ success: false, message: 'Document version not found.' });
 
+    const { error: auditError } = await supabase.from('document_file_activity').insert([{
+      document_id: document.id,
+      client_id: document.client_id,
+      user_id: req.user.id,
+      operation: 'downloaded',
+      file_name: version.file_name || 'document',
+      version_number: version.version_number,
+      file_sha256: version.file_sha256 || null,
+      storage_bucket: version.storage_bucket,
+      storage_object_path: version.storage_object_path,
+      status: 'completed'
+    }]);
+    if (auditError) return res.status(503).json({ success: false, message: 'Could not record this document access. Please try again.' });
     const buffer = await downloadDocument(version.storage_bucket, version.storage_object_path);
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('Content-Type', normalizeMimeType(version.mime_type));
@@ -620,15 +661,16 @@ router.get('/:id/file', async (req, res) => {
     const ownedClientIds = await getOwnedClientIds(req.user.id);
     const { data: document, error } = await supabase
         .from('documents_metadata')
-        .select('id, client_id, source, created_at, file_name, category, storage_bucket, storage_object_path, mime_type')
+        .select('id, client_id, source, created_at, file_name, category, storage_bucket, storage_object_path, mime_type, file_sha256')
         .eq('id', req.params.id)
         .is('deletion_requested_at', null)
         .in('client_id', ownedClientIds.length ? ownedClientIds : ['00000000-0000-0000-0000-000000000000'])
-        .single();
+        .maybeSingle();
     if (error) {
       if (error.code === 'PGRST116') return res.status(404).json({ success: false, message: 'Document not found.' });
       throw error;
     }
+    if (!document) return res.status(404).json({ success: false, message: 'Document not found.' });
     if (document.source === 'Telegram') {
       return res.status(404).json({ success: false, message: 'Telegram files are not available. Use the secure client portal for document uploads.' });
     }
@@ -636,6 +678,18 @@ router.get('/:id/file', async (req, res) => {
     if (!storageObject) {
       return res.status(409).json({ success: false, message: 'This document has not been migrated to private cloud storage yet.' });
     }
+    const { error: auditError } = await supabase.from('document_file_activity').insert([{
+      document_id: document.id,
+      client_id: document.client_id,
+      user_id: req.user.id,
+      operation: 'downloaded',
+      file_name: document.file_name,
+      file_sha256: document.file_sha256 || null,
+      storage_bucket: storageObject.bucket,
+      storage_object_path: storageObject.objectKey,
+      status: 'completed'
+    }]);
+    if (auditError) return res.status(503).json({ success: false, message: 'Could not record this document access. Please try again.' });
     const buffer = await downloadDocument(storageObject.bucket, storageObject.objectKey);
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('Content-Type', storageObject.mimeType);

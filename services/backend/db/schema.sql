@@ -227,6 +227,9 @@ CREATE INDEX IF NOT EXISTS idx_documents_client_id ON documents_metadata(client_
 CREATE INDEX IF NOT EXISTS idx_documents_status ON documents_metadata(status);
 CREATE INDEX IF NOT EXISTS idx_whatsapp_client_id ON whatsapp_messages(client_id);
 CREATE INDEX IF NOT EXISTS idx_whatsapp_sender ON whatsapp_messages(sender_phone);
+CREATE UNIQUE INDEX IF NOT EXISTS whatsapp_messages_wa_message_id_key
+  ON whatsapp_messages (wa_message_id)
+  WHERE wa_message_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_compliance_client_id ON compliance_tasks(client_id);
 CREATE INDEX IF NOT EXISTS idx_compliance_due_date ON compliance_tasks(due_date);
 CREATE INDEX IF NOT EXISTS idx_ai_usage_client_id ON ai_usage_log(client_id);
