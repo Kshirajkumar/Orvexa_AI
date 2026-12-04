@@ -1,5 +1,5 @@
 /**
- * TaxFlow.AI — Backend API Server
+ * Orvexa — Backend API Server
  * ═══════════════════════════════════════════════════════════════
  *
  * ARCHITECTURE SUMMARY:
@@ -41,6 +41,35 @@ const logger = require('./lib/logger');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+const DEFAULT_BODY_LIMIT = '1mb';
+const allowedOrigins = new Set(
+  (process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map(origin => origin.trim())
+    .filter(Boolean)
+);
+for (const origin of [
+  'https://getorvexa.in',
+  'https://www.getorvexa.in',
+  'https://app.getorvexa.in',
+  'http://localhost:1420',
+  'http://127.0.0.1:1420',
+  'http://tauri.localhost',
+  'tauri://localhost'
+]) {
+  allowedOrigins.add(origin);
+}
+
+function isAllowedCorsOrigin(origin) {
+  if (!origin) return true;
+  if (allowedOrigins.has(origin)) return true;
+  try {
+    const url = new URL(origin);
+    return url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+  } catch {
+    return false;
+  }
+}
 
 // ─── Middleware ────────────────────────────────────────────────
 // Render terminates the public connection at a trusted reverse proxy. This keeps
@@ -53,10 +82,20 @@ app.use((_req, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();
 });
-app.use(cors({ origin: '*', methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'], allowedHeaders: ['Content-Type', 'Authorization', 'X-File-Name', 'X-File-Mime-Type', 'X-Upload-Purpose', 'X-Upload-Purpose-Text', 'X-Assessment-Year', 'X-Client-Application'] }));
+app.use(cors({
+  origin: (origin, callback) => callback(null, isAllowedCorsOrigin(origin)),
+  methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-File-Name', 'X-File-Mime-Type', 'X-Upload-Purpose', 'X-Upload-Purpose-Text', 'X-Assessment-Year', 'X-Client-Application']
+}));
 app.use('/api/v1/public/website', express.json({ limit: '64kb' }));
-app.use(express.json({ limit: '100mb', verify: captureWhatsAppWebhookBody }));
-app.use(express.urlencoded({ extended: true, limit: '100mb' }));
+// Route-specific parsers precede the 1 MB default and are the only routes
+// that accept large JSON payloads.
+app.use('/api/v1/documents', express.json({ limit: '25mb', verify: captureWhatsAppWebhookBody }));
+app.use('/api/v1/filing', express.json({ limit: '5mb' }));
+app.use('/api/v1/telegram', express.json({ limit: '2mb' }));
+app.use('/telegram', express.json({ limit: '2mb' }));
+app.use(express.json({ limit: DEFAULT_BODY_LIMIT, verify: captureWhatsAppWebhookBody }));
+app.use(express.urlencoded({ extended: true, limit: DEFAULT_BODY_LIMIT }));
 
 // Request logger
 app.use((req, res, next) => {
@@ -101,13 +140,17 @@ app.use('/api/v1/chat', requireAuth, chatRouter);
 app.get('/', (_req, res) => {
   res.json({
     success: true,
-    service: 'TaxFlow.AI Backend API',
+    service: 'Orvexa Backend API',
     health: '/api/v1/health'
   });
 });
 
 // ─── Health & System Status ────────────────────────────────────
-app.get('/api/v1/health', async (req, res) => {
+app.get('/api/v1/health', (_req, res) => {
+  res.json({ status: 'ok', service: 'Orvexa Backend API' });
+});
+
+app.get('/api/v1/health/detailed', requireAuth, async (_req, res) => {
   let dbStatus = 'demo_mode';
   let totalClients = 0;
   let cleanupTrackingStatus = 'not_checked';
@@ -139,7 +182,7 @@ app.get('/api/v1/health', async (req, res) => {
 
   res.json({
     status: 'ok',
-    service: 'TaxFlow.AI Backend API v2.0',
+    service: 'Orvexa Backend API',
     timestamp: new Date().toISOString(),
     database: {
       provider: 'Supabase',
@@ -233,8 +276,7 @@ app.use((err, req, res, _next) => {
   });
   res.status(500).json({
     success: false,
-    message: 'Internal server error',
-    ...(process.env.NODE_ENV !== 'production' ? { error: err.message } : {})
+    message: 'Internal server error'
   });
 });
 

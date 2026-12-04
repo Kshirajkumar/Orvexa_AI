@@ -57,7 +57,7 @@ const SURVEY_FIELDS = Object.freeze([
   'recommend_to_partner'
 ]);
 const INPUT_ERROR_CODES = new Set(['22001', '22003', '22023', '22P02', '23502', '23514']);
-const HASH_SECRET = SUPABASE_SERVER_KEY || 'orvexa-website-submissions';
+const HASH_SECRET = process.env.WEBSITE_RATE_LIMIT_SECRET || SUPABASE_SERVER_KEY || crypto.randomBytes(32).toString('hex');
 const VERIFICATION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
 function isRecord(value) {
@@ -95,7 +95,26 @@ function normalizeSurveySubmission(body) {
     completed_at: new Date().toISOString()
   };
   for (const field of SURVEY_FIELDS) {
-    if (Object.prototype.hasOwnProperty.call(body, field)) submission[field] = body[field];
+    if (!Object.prototype.hasOwnProperty.call(body, field)) continue;
+    const value = body[field];
+    if (
+      (typeof value === 'string' && value.length <= 2000)
+      || (typeof value === 'number' && Number.isFinite(value) && value >= -1e12 && value <= 1e12)
+      || typeof value === 'boolean'
+      || (
+        Array.isArray(value)
+        && value.length <= 100
+        && value.every(item =>
+          (typeof item === 'string' && item.length <= 500)
+          || (typeof item === 'number' && Number.isFinite(item) && item >= -1e12 && item <= 1e12)
+          || typeof item === 'boolean'
+        )
+      )
+    ) {
+      submission[field] = value;
+    } else {
+      return null;
+    }
   }
   return submission;
 }
@@ -251,7 +270,6 @@ function createWebsiteSubmissionsRouter({
         await updateWaitlistVerification(submission.email);
         return res.status(inserted ? 201 : 200).json({
           success: true,
-          alreadyJoined: !inserted,
           verificationRequired: false
         });
       }
@@ -261,14 +279,12 @@ function createWebsiteSubmissionsRouter({
         await updateWaitlistVerification(submission.email);
         return res.status(inserted ? 201 : 200).json({
           success: true,
-          alreadyJoined: !inserted,
           verificationRequired: false
         });
       }
       if (verification !== 'verification_sent') return unavailable(res);
       return res.status(inserted ? 201 : 200).json({
         success: true,
-        alreadyJoined: !inserted,
         verificationRequired: true
       });
     } catch (error) {
@@ -300,11 +316,7 @@ function createWebsiteSubmissionsRouter({
 
       const { error } = await supabase.from('validation_survey').insert(submission);
       if (error?.code === '23505') {
-        return res.status(409).json({
-          success: false,
-          code: 'SURVEY_ALREADY_SUBMITTED',
-          message: 'A response has already been saved for this email address.'
-        });
+        return res.status(200).json({ success: true });
       }
       if (error) {
         if (INPUT_ERROR_CODES.has(String(error.code))) {

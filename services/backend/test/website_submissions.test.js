@@ -82,7 +82,6 @@ test('waitlist accepts only valid consented fields and reports duplicate status'
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), {
     success: true,
-    alreadyJoined: true,
     verificationRequired: true
   });
   assert.equal(rpcCalls[0].name, 'join_website_waitlist');
@@ -162,7 +161,6 @@ test('already-verified waitlist addresses skip verification email and activate c
   assert.equal(response.status, 201);
   assert.deepEqual(await response.json(), {
     success: true,
-    alreadyJoined: false,
     verificationRequired: false
   });
   assert.deepEqual(rpcCalls, ['join_website_waitlist']);
@@ -223,7 +221,7 @@ test('research submission queues a sanitized response until email ownership is c
   assert.equal(verificationRequest.p_survey_payload.extra_column, undefined);
 });
 
-test('research duplicate returns conflict and rate-limit failures fail closed', async (t) => {
+test('research duplicate is non-disclosing and rate-limit failures fail closed', async (t) => {
   const duplicateUrl = await startTestServer(t, {
     supabase: {
       from(table) {
@@ -240,7 +238,8 @@ test('research duplicate returns conflict and rate-limit failures fail closed', 
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ email: 'alex@example.com', research_consent: true })
   });
-  assert.equal(duplicate.status, 409);
+  assert.equal(duplicate.status, 200);
+  assert.deepEqual(await duplicate.json(), { success: true });
 
   let databaseCalls = 0;
   const limitedUrl = await startTestServer(t, {
@@ -352,4 +351,14 @@ test('submission normalizers reject invalid input and discard survey metadata', 
   });
   assert.equal(survey.source, 'website');
   assert.equal(survey.id, undefined);
+  assert.equal(normalizeSurveySubmission({
+    email: 'alex@example.com',
+    research_consent: true,
+    firm_size: 'x'.repeat(2001)
+  }), null);
+  assert.equal(normalizeSurveySubmission({
+    email: 'alex@example.com',
+    research_consent: true,
+    pain_points: { unsafe: true }
+  }), null);
 });

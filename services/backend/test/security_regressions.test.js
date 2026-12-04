@@ -5,6 +5,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { captureWhatsAppWebhookBody, verifyWhatsAppWebhookSignature } = require('../lib/whatsappWebhookSecurity');
 const { validateTaskPatch } = require('../lib/deadlinePatch');
+const { normalizeWhatsAppDigits, findUniquePhoneMatch } = require('../lib/whatsappMatching');
+const { getLinkedPortalClientId } = require('../lib/portalAccountLink');
 
 test('WhatsApp signature verification covers raw body and rejects malformed signatures', () => {
   const body = Buffer.from('{"entry":[]}', 'utf8');
@@ -27,6 +29,49 @@ test('WhatsApp raw body is captured only for the webhook route', () => {
 
   assert.deepEqual(webhookRequest.rawBody, body);
   assert.equal(Object.hasOwn(otherRequest, 'rawBody'), false);
+});
+
+test('WhatsApp phone matching requires a single exact normalized match', () => {
+  assert.equal(normalizeWhatsAppDigits('+91 (98200) 11223'), '9820011223');
+  assert.equal(normalizeWhatsAppDigits('9820011223'), '9820011223');
+
+  const clients = [
+    { id: 'client-1', name: 'Exact', phone: '+91 98200 11223' },
+    { id: 'client-2', name: 'Substring', phone: '+91 98200112230' },
+  ];
+  assert.deepEqual(findUniquePhoneMatch(clients, '+919820011223'), {
+    id: 'client-1',
+    name: 'Exact',
+  });
+  assert.equal(findUniquePhoneMatch([
+    { id: 'client-1', name: 'One', phone: '+91 98200 11223' },
+    { id: 'client-2', name: 'Two', phone: '9820011223' },
+  ], '+919820011223'), null);
+  assert.equal(findUniquePhoneMatch(clients, '+9198200112230'), null);
+});
+
+test('portal enrollment refuses to reuse an Auth identity already linked to a client', async () => {
+  const supabase = {
+    from(table) {
+      assert.equal(table, 'client_portal_access');
+      return {
+        select() {
+          return this;
+        },
+        eq(field, value) {
+          assert.equal(field, 'user_id');
+          assert.equal(value, 'linked-auth-user');
+          return this;
+        },
+        maybeSingle: async () => ({
+          data: { client_id: 'client-a' },
+          error: null,
+        }),
+      };
+    },
+  };
+
+  assert.equal(await getLinkedPortalClientId(supabase, 'linked-auth-user'), 'client-a');
 });
 
 test('deadline patch accepts allowed values and rejects ownership or invalid fields', () => {
@@ -52,6 +97,18 @@ test('deadline patch accepts allowed values and rejects ownership or invalid fie
   ]) {
     assert.throws(() => validateTaskPatch(patch));
   }
+});
+
+test('backend defaults deny oversized bodies and expose only a public health summary', () => {
+  const indexPath = path.join(__dirname, '..', 'index.js');
+  const indexSource = fs.readFileSync(indexPath, 'utf8');
+
+  assert.match(indexSource, /DEFAULT_BODY_LIMIT = '1mb'/);
+  assert.doesNotMatch(indexSource, /limit: '100mb'/);
+  assert.match(indexSource, /app\.get\('\/api\/v1\/health', \(_req, res\)/);
+  assert.match(indexSource, /app\.get\('\/api\/v1\/health\/detailed', requireAuth/);
+  assert.doesNotMatch(indexSource, /origin: '\*'/);
+  assert.doesNotMatch(indexSource, /message: 'Internal server error',[\s\S]*err\.message/);
 });
 
 test('invoice export SQL keeps source invoices GST and export documents Extracted', () => {
