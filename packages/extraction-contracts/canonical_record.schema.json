@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orvexa.in/schemas/canonical_record.schema.json",
+  "title": "ORVEXA Canonical Extraction Record",
+  "description": "Per-field canonical extraction output with normalized [0..1] bounding box, provenance, separate confidences, and deterministic validation status.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "doc_id",
+    "doc_type",
+    "client_id",
+    "firm_id",
+    "fy",
+    "ay",
+    "field",
+    "value",
+    "raw_value",
+    "currency",
+    "source",
+    "method",
+    "engine_version",
+    "ocr_confidence",
+    "map_confidence",
+    "validation",
+    "status",
+    "pipeline_version",
+    "extraction_version"
+  ],
+  "properties": {
+    "doc_id": { "type": "string", "minLength": 1 },
+    "doc_type": {
+      "type": "string",
+      "enum": [
+        "ais_json",
+        "tis_json",
+        "form16_part_a",
+        "form16_part_b",
+        "salary_slip",
+        "bank_statement",
+        "interest_certificate",
+        "rent_receipt",
+        "deduction_proof",
+        "broker_capital_gains",
+        "mutual_fund_cas",
+        "property_document",
+        "foreign_asset_statement",
+        "itr1",
+        "itr2",
+        "notice",
+        "general"
+      ]
+    },
+    "client_id": { "type": "string", "minLength": 1 },
+    "firm_id": { "type": "string", "minLength": 1 },
+    "fy": { "type": "string", "pattern": "^\\d{4}-\\d{2}$" },
+    "ay": { "type": "string", "pattern": "^\\d{4}-\\d{2}$" },
+    "field": { "type": "string", "minLength": 1 },
+    "value": { "type": ["string", "number", "boolean", "array", "object", "null"] },
+    "raw_value": { "type": ["string", "null"] },
+    "currency": { "type": ["string", "null"], "default": "INR" },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["page", "bbox", "text"],
+      "properties": {
+        "page": { "type": ["integer", "null"], "minimum": 1 },
+        "bbox": {
+          "description": "Normalized [x0, y0, x1, y1] coordinates in [0..1] range in canonical display orientation.",
+          "type": ["array", "null"],
+          "minItems": 4,
+          "maxItems": 4,
+          "items": { "type": "number", "minimum": 0, "maximum": 1 }
+        },
+        "text": { "type": ["string", "null"] },
+        "page_rotation": { "type": "integer", "enum": [0, 90, 180, 270], "default": 0 },
+        "source_dimensions": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["width", "height", "unit"],
+          "properties": {
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "unit": { "type": "string", "enum": ["pt", "px"] }
+          }
+        }
+      }
+    },
+    "method": {
+      "type": "string",
+      "enum": [
+        "json_parse",
+        "excel_parse",
+        "csv_parse",
+        "pdf_text",
+        "ocr_tesseract",
+        "ocr_managed",
+        "llm_map",
+        "manual_edit"
+      ]
+    },
+    "engine_version": { "type": "string", "minLength": 1 },
+    "ocr_confidence": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+    "map_confidence": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+    "validation": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["rule", "status"],
+        "properties": {
+          "rule": { "type": "string", "minLength": 1 },
+          "status": { "type": "string", "enum": ["pass", "fail", "warn", "skipped"] },
+          "message": { "type": "string" }
+        }
+      }
+    },
+    "status": {
+      "type": "string",
+      "enum": ["VALID", "NEEDS_REVIEW", "CONFLICT", "MISSING", "APPROVED"]
+    },
+    "pipeline_version": { "type": "string", "minLength": 1 },
+    "extraction_version": { "type": "integer", "minimum": 1 }
+  }
+}

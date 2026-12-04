@@ -41,13 +41,9 @@ function shouldRetryApiRequest(method: string, status?: number) {
   return replaySafe && (status === undefined || status === 502 || status === 503 || status === 504);
 }
 
-async function fetchApiRequest(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const request = new Request(input, init);
-  const url = new URL(request.url);
-  if (url.origin !== API_ORIGIN) return globalThis.fetch(request);
-  request.headers.set('X-Client-Application', 'orvexa-desktop');
+const inFlightGetRequests = new Map<string, Promise<Response>>();
 
-  const replaySafe = ['GET', 'HEAD', 'OPTIONS'].includes(request.method.toUpperCase());
+async function executeApiRequestWithRetries(request: Request, replaySafe: boolean): Promise<Response> {
   const primaryAttempts = replaySafe ? API_PRIMARY_RETRY_DELAYS_MS.length + 1 : 1;
 
   for (let attempt = 0; attempt < primaryAttempts; attempt += 1) {
@@ -64,6 +60,39 @@ async function fetchApiRequest(input: RequestInfo | URL, init?: RequestInit): Pr
   }
 
   throw new Error('API request retry attempts exhausted unexpectedly.');
+}
+
+async function fetchApiRequest(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const request = new Request(input, init);
+  const url = new URL(request.url);
+  if (url.origin !== API_ORIGIN) return globalThis.fetch(request);
+  request.headers.set('X-Client-Application', 'orvexa-desktop');
+
+  const method = request.method.toUpperCase();
+  const replaySafe = ['GET', 'HEAD', 'OPTIONS'].includes(method);
+
+  // Deduplicate concurrent identical GET requests without custom abort signals.
+  if (method === 'GET' && !init?.signal) {
+    const authHeader = request.headers.get('Authorization') || '';
+    const dedupeKey = `${request.url}::${authHeader}`;
+    const existing = inFlightGetRequests.get(dedupeKey);
+    if (existing) {
+      try {
+        return (await existing).clone();
+      } catch {
+        // Fall through to a fresh request if the shared flight failed or could not be cloned.
+      }
+    }
+    const flight = executeApiRequestWithRetries(request, replaySafe).finally(() => {
+      if (inFlightGetRequests.get(dedupeKey) === flight) {
+        inFlightGetRequests.delete(dedupeKey);
+      }
+    });
+    inFlightGetRequests.set(dedupeKey, flight);
+    return (await flight).clone();
+  }
+
+  return executeApiRequestWithRetries(request, replaySafe);
 }
 
 async function fetchApiWithTimeout(seed: Request, timeoutEnabled: boolean): Promise<Response> {
@@ -1470,7 +1499,10 @@ export async function processDocumentExtraction(
   // If the caller did not explicitly set useLocalKey, resolve it now.
   // This ensures a saved Credential-Manager key is always preferred even when
   // the localStorage toggle has not been set.
-  const shouldUseLocal = useLocalKey ?? (await resolveAiProvider() === 'local');
+  const isItrCategory = category === 'ITR1' || category === 'ITR2';
+  // ITR-1 and ITR-2 documents must always route through the audited backend pipeline
+  // (quarantine scan, deterministic parsing, DPDP controls, and provenance logging).
+  const shouldUseLocal = !isItrCategory && (useLocalKey ?? (await resolveAiProvider() === 'local'));
   const fallbackEnabled = getOpenRouterFallbackSettings().enabled;
 
   if (shouldUseLocal) {

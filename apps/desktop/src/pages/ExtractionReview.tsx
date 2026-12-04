@@ -62,11 +62,15 @@ export function ExtractionReviewPage() {
   const [retryTargetId, setRetryTargetId] = useState<string | undefined>();
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [confirmLeavePage, setConfirmLeavePage] = useState<'extract' | 'files'>('extract');
+  const [activeFieldKey, setActiveFieldKey] = useState<string | null>(null);
+  const [showRawOfficialJson, setShowRawOfficialJson] = useState(false);
   const client = s.clients.find(item => item.id === review.clientId);
   const entries = useMemo(() => Object.entries(fields), [fields]);
   const hasFieldErrors = Object.keys(fieldErrors).length > 0;
   const isInvoice = review.category === 'GST';
   const reviewWarnings = review.reviewWarnings || [];
+  const fieldEvidence = review.fieldEvidence || {};
+  const activeEvidence = activeFieldKey ? fieldEvidence[activeFieldKey] : undefined;
 
   useEffect(() => {
     const initialFields = review.extractedData || {};
@@ -262,11 +266,42 @@ export function ExtractionReviewPage() {
           )}
           {entries.length ? <div className="review-fields">
             {entries.map(([key, value]) => {
-                      const isJson = JSON_FIELDS.has(key) || (value !== null && typeof value === 'object');
-                      const isNumber = NUMERIC_FIELDS.has(key) || typeof value === 'number';
+              const isJson = JSON_FIELDS.has(key) || (value !== null && typeof value === 'object');
+              const isNumber = NUMERIC_FIELDS.has(key) || typeof value === 'number';
               const isMissing = value === null || value === '';
-              return <label className="review-field" key={key}>
-                <span>{labelFor(key)}{isMissing && <em className="review-missing">Needs review</em>}</span>
+              const ev = fieldEvidence[key];
+              if (key === 'official_sections' && value && typeof value === 'object' && !Array.isArray(value) && !showRawOfficialJson) {
+                const sections = Object.entries(value as Record<string, unknown>);
+                return (
+                  <div className="review-field" key={key}>
+                    <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span>Official ITR Schedules ({sections.length})</span>
+                      <button type="button" className="btn gh sm" onClick={() => setShowRawOfficialJson(true)}>Edit Raw JSON</button>
+                    </span>
+                    <div className="review-schedule-tree" style={{ display: 'grid', gap: 8, padding: 10, border: '1px solid var(--border)', borderRadius: 8 }}>
+                      {sections.map(([secName, secVal]) => (
+                        <details key={secName} open>
+                          <summary className="mono" style={{ cursor: 'pointer', fontWeight: 600 }}>{secName}</summary>
+                          <pre className="mono" style={{ fontSize: 12, margin: '6px 0 0', whiteSpace: 'pre-wrap' }}>{JSON.stringify(secVal, null, 2)}</pre>
+                        </details>
+                      ))}
+                    </div>
+                  </div>
+                );
+              }
+              return <label className="review-field" key={key} onFocus={() => setActiveFieldKey(key)}>
+                <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <span>{labelFor(key)}{isMissing && <em className="review-missing">Needs review</em>}</span>
+                  {key === 'official_sections' && showRawOfficialJson && (
+                    <button type="button" className="btn gh sm" onClick={() => setShowRawOfficialJson(false)}>Schedule Tree</button>
+                  )}
+                  {ev && (
+                    <small className="chip blue" title={ev.quote || undefined}>
+                      {ev.page ? `p.${ev.page}` : 'Source'}{ev.method ? ` · ${ev.method}` : ''}
+                    </small>
+                  )}
+                </span>
+                {ev?.quote && <small className="muted mono" style={{ fontSize: 11 }}>Source: “{ev.quote}”</small>}
                 {isJson
                   ? <textarea aria-label={labelFor(key)} aria-invalid={Boolean(fieldErrors[key])} value={editValues[key] ?? printable(value)} onChange={event => updateField(key, event.target.value)} rows={5} disabled={pendingSave || saving} />
                   : <input aria-label={labelFor(key)} aria-invalid={Boolean(fieldErrors[key])} type={isNumber ? 'number' : 'text'} step={isNumber ? 'any' : undefined} value={editValues[key] ?? printable(value)} onChange={event => updateField(key, event.target.value)} disabled={pendingSave || saving} />}
@@ -300,7 +335,26 @@ export function ExtractionReviewPage() {
           {loadingFile ? <div className="review-file-loading"><i /><i /><i /><span>Opening protected file…</span></div>
             : fileError ? <div className="review-empty error"><Icon name="x" size={21} /><b>Could not open source file</b><span>{fileError}</span><button className="btn sm" onClick={() => leaveReview('files')}>Open Client Folders</button></div>
               : previewType === 'application/pdf' ? <iframe title="Original extraction document" src={previewUrl} />
-                : previewType.startsWith('image/') ? <img src={previewUrl} alt="Original extraction document" />
+                : previewType.startsWith('image/') ? (
+                  <div style={{ position: 'relative', display: 'inline-block', width: '100%' }}>
+                    <img src={previewUrl} alt="Original extraction document" style={{ width: '100%', display: 'block' }} />
+                    {activeEvidence?.bbox && activeEvidence.bbox.length === 4 && (
+                      <div
+                        aria-label="Highlighted source region"
+                        style={{
+                          position: 'absolute',
+                          left: `${activeEvidence.bbox[0] * 100}%`,
+                          top: `${activeEvidence.bbox[1] * 100}%`,
+                          width: `${Math.max(1, (activeEvidence.bbox[2] - activeEvidence.bbox[0]) * 100)}%`,
+                          height: `${Math.max(1, (activeEvidence.bbox[3] - activeEvidence.bbox[1]) * 100)}%`,
+                          border: '2px solid #f59e0b',
+                          background: 'rgba(245, 158, 11, 0.18)',
+                          pointerEvents: 'none',
+                        }}
+                      />
+                    )}
+                  </div>
+                )
                   : <div className="review-empty"><Icon name="file" size={21} /><b>Preview is not available</b><span>This file type is securely stored, but cannot be rendered inside the review panel.</span></div>}
         </div>
       </section>

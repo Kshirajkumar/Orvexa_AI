@@ -127,6 +127,7 @@ export type Page =
   | 'dashboard'
   | 'extract'
   | 'extraction-review'
+  | 'filing'
   | 'whatsapp'
   | 'files'
   | 'deadlines'

@@ -1,0 +1,5 @@
+# Pure file-extraction worker dependencies (Phase 1+):
+# No Supabase, database, or network client packages are permitted here.
+# Phase 2+ parsers (pdfplumber, pypdfium2, openpyxl, python-calamine, opencv-python-headless, pytesseract, python-magic)
+# will be added incrementally as each tier is implemented.
+jsonschema>=4.23.0

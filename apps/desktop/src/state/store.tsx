@@ -37,7 +37,16 @@ export interface AppState {
   ui: {
     wa: { client: string; tab: 'chats' | 'reminders' | 'templates' };
     ex: { sel: string; filter: string };
-    review: { documentId: string; clientId: string; fileName: string; category: string; extractedData: Record<string, unknown>; reviewWarnings?: string[]; reviewScore?: number | null };
+    review: {
+      documentId: string;
+      clientId: string;
+      fileName: string;
+      category: string;
+      extractedData: Record<string, unknown>;
+      reviewWarnings?: string[];
+      reviewScore?: number | null;
+      fieldEvidence?: Record<string, { page?: number | null; quote?: string | null; bbox?: number[] | null; method?: string | null }>;
+    };
     fs: { open: Set<string>; sel: string | null; q: string };
     dl: { open: Set<string> };
     gen: { client: string; period: string; types: Set<string> };
@@ -120,7 +129,7 @@ type Action =
   | { type: 'EX_RUN_DONE'; id: string }
   | { type: 'EX_APPROVE'; id: string }
   | { type: 'EX_EDIT_FIELD'; id: string; field: string; value: string | number }
-  | { type: 'OPEN_EXTRACTION_REVIEW'; payload: { documentId: string; clientId: string; fileName: string; category: string; extractedData: Record<string, unknown>; reviewWarnings?: string[]; reviewScore?: number | null } }
+  | { type: 'OPEN_EXTRACTION_REVIEW'; payload: { documentId: string; clientId: string; fileName: string; category: string; extractedData: Record<string, unknown>; reviewWarnings?: string[]; reviewScore?: number | null; fieldEvidence?: Record<string, { page?: number | null; quote?: string | null; bbox?: number[] | null; method?: string | null }> } }
   | { type: 'CLEAR_EXTRACTION_REVIEW' }
   | { type: 'FS_TOGGLE'; key: string }
   | { type: 'FS_SELECT'; id: string | null }
@@ -538,35 +547,42 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   React.useEffect(() => {
+    let cancelled = false;
     async function loadData() {
       try {
         const rawSession = localStorage.getItem('taxflow_session');
         const savedSession = rawSession ? JSON.parse(rawSession) : null;
         if (!state.currentUser || !savedSession?.token) return;
         const userId = state.currentUser.id;
-        const clientsRequest = fetchClients().catch((error) => {
+
+        // Priority-first: fire session validation and initial data fetches in parallel
+        // to eliminate the sequential startup waterfall.
+        const sessionPromise = apiGetMe();
+        const clientsPromise = fetchClients().catch((error) => {
           console.error('Failed to load the client list.', error);
           return null;
         });
-        if (savedSession?.token) {
-          const sessionCheck = await apiGetMe();
-          if (!sessionCheck.success || !sessionCheck.user) {
-            dispatch({ type: 'SESSION_INVALID' });
-            return;
-          }
-          dispatch({ type: 'LOGIN', user: sessionCheck.user, token: savedSession.token, refreshToken: savedSession.refreshToken });
-        }
-
-        const otherDataRequest = Promise.all([
-          fetchDocuments(),
-          fetchWhatsAppMessages(),
-          fetchComplianceTasks()
+        const otherDataPromise = Promise.all([
+          fetchDocuments().catch(() => null),
+          fetchWhatsAppMessages().catch(() => null),
+          fetchComplianceTasks().catch(() => null),
         ]);
-        const apiClients = await clientsRequest;
+
+        const sessionCheck = await sessionPromise;
+        if (cancelled) return;
+        if (!sessionCheck.success || !sessionCheck.user) {
+          dispatch({ type: 'SESSION_INVALID' });
+          return;
+        }
+        dispatch({ type: 'LOGIN', user: sessionCheck.user, token: savedSession.token, refreshToken: savedSession.refreshToken });
+
+        const [apiClients, [apiDocs, apiMsgs, apiTasks]] = await Promise.all([
+          clientsPromise,
+          otherDataPromise,
+        ]);
+        if (cancelled) return;
+
         if (apiClients) dispatch({ type: 'API_CLIENTS_LOADED', userId, clients: apiClients });
-
-        const [apiDocs, apiMsgs, apiTasks] = await otherDataRequest;
-
         dispatch({
           type: 'API_DATA_LOADED',
           payload: { apiDocs, apiMsgs, apiTasks }
@@ -576,6 +592,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     }
     loadData();
+    return () => { cancelled = true; };
   }, [state.currentUser?.id]);
 
   return (

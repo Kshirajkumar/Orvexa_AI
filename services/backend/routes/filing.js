@@ -147,6 +147,14 @@ router.post('/cases/:id/documents', async (req, res) => {
       .maybeSingle();
     if (documentError) throw documentError;
     if (!document) return res.status(404).json({ success: false, message: 'Document not found for this client.' });
+    const existingPurpose = document.upload_purpose_code ? String(document.upload_purpose_code).trim().toUpperCase() : '';
+    if (existingPurpose && existingPurpose !== normalizedPurposeCode && !req.body?.overridePurpose) {
+      return res.status(409).json({
+        success: false,
+        code: 'PURPOSE_MISMATCH',
+        message: `Document upload purpose (${existingPurpose}) does not match requested filing purpose (${normalizedPurposeCode}). Pass overridePurpose: true to override.`,
+      });
+    }
     const { data, error } = await supabase.from('filing_case_documents').upsert({
       filing_case_id: filingCase.id,
       document_id: document.id,
@@ -179,7 +187,7 @@ router.post('/cases/:id/versions', async (req, res) => {
     const filingCase = await getOwnedCase(req.params.id, req.user.id);
     if (!filingCase) return res.status(404).json({ success: false, message: 'Filing case not found.' });
     try {
-      validateFilingData(filingCase.form_code, filingCase.assessment_year, formData);
+      validateFilingData(filingCase.form_code, filingCase.assessment_year, formData, { enforceRequired: true });
     } catch (error) {
       return res.status(400).json({ success: false, message: error.message });
     }
@@ -249,17 +257,17 @@ router.post('/cases/:id/reject', async (req, res) => {
     const filingCase = await getOwnedCase(req.params.id, req.user.id);
     if (!filingCase) return res.status(404).json({ success: false, message: 'Filing case not found.' });
     if (!filingCase.current_version) return res.status(409).json({ success: false, message: 'There is no filing version to reject.' });
-    const { data: version, error: versionError } = await supabase.from('filing_data_versions').update({
-      status: 'rejected',
-      rejected_by: req.user.id,
-      rejected_at: new Date().toISOString(),
-      rejection_reason: reason,
-    }).eq('filing_case_id', filingCase.id).eq('version_number', filingCase.current_version).eq('status', 'draft').select('id, version_number, status, rejection_reason').maybeSingle();
-    if (versionError) throw versionError;
-    if (!version) return res.status(409).json({ success: false, message: 'This filing version is no longer available for rejection.' });
-    const { error } = await supabase.from('filing_cases').update({ status: 'rejected', updated_at: new Date().toISOString() }).eq('id', filingCase.id).eq('user_id', req.user.id).eq('current_version', filingCase.current_version);
-    if (error) throw error;
-    return res.json({ success: true, source: 'supabase', data: { id: filingCase.id, status: 'rejected', reason } });
+    const { data: version, error } = await supabase.rpc('reject_filing_case', {
+      p_user_id: req.user.id,
+      p_case_id: filingCase.id,
+      p_version_number: filingCase.current_version,
+      p_reason: reason,
+    });
+    if (error) {
+      if (error.code === '40001') return res.status(409).json({ success: false, message: error.message });
+      throw error;
+    }
+    return res.json({ success: true, source: 'supabase', data: { id: filingCase.id, status: 'rejected', reason, version } });
   } catch (error) {
     return sendFilingError(res, error, 'The filing case could not be rejected.');
   }

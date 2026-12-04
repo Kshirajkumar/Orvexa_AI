@@ -14,11 +14,23 @@ function getOfficialManifest(assessmentYear = ASSESSMENT_YEAR) {
   return manifest;
 }
 
+const REQUIRED_FILING_FIELDS = Object.freeze({
+  ITR1: new Set(['pan']),
+  ITR2: new Set(['pan']),
+});
+
 function getFilingSchemaVersion(formCode, assessmentYear = ASSESSMENT_YEAR) {
   const year = assertSupportedAssessmentYear(assessmentYear);
   const category = formCode === 'ITR-1' ? 'ITR1' : formCode === 'ITR-2' ? 'ITR2' : formCode;
-  if (!getOfficialManifest(year).forms[category]) throw new Error(`Unsupported filing form: ${formCode}`);
-  return `${category.toLowerCase()}-ay${year.slice(0, 4)}-v1.2`;
+  const manifest = getOfficialManifest(year);
+  if (!manifest.forms[category]) throw new Error(`Unsupported filing form: ${formCode}`);
+  if (manifest.forms[category].schemaVersion) {
+    return manifest.forms[category].schemaVersion;
+  }
+  const sourceUrl = String(manifest.sources?.[category] || '');
+  const versionMatch = sourceUrl.match(/_V(\d+\.\d+)\.json$/i);
+  const versionTag = versionMatch ? `v${versionMatch[1]}` : 'v1.2';
+  return `${category.toLowerCase()}-ay${year.slice(0, 4)}-${versionTag}`;
 }
 
 const OFFICIAL_SCHEDULES = Object.freeze(Object.fromEntries(
@@ -143,13 +155,15 @@ function formFieldRegistry(formCode, assessmentYear = ASSESSMENT_YEAR) {
   const category = formCode === 'ITR-1' ? 'ITR1' : formCode === 'ITR-2' ? 'ITR2' : formCode;
   const schema = contracts.categories[category];
   if (!schema) throw new Error(`Unsupported filing form: ${formCode}`);
+  const requiredSet = REQUIRED_FILING_FIELDS[category] || new Set();
+  const schemaVersion = getFilingSchemaVersion(category, year);
   const fields = Object.entries(schema.properties || {}).filter(([key]) => key !== 'official_sections').map(([key, definition]) => ({
     formCode: category,
     assessmentYear: year,
     fieldKey: key,
     canonicalKey: CANONICAL_ALIASES[key] || key,
     type: definition.type || 'string',
-    required: false,
+    required: requiredSet.has(key),
     source: 'extraction-contracts',
   }));
   const officialFields = (manifest.forms[category]?.fields || []).map(field => ({
@@ -159,7 +173,7 @@ function formFieldRegistry(formCode, assessmentYear = ASSESSMENT_YEAR) {
     canonicalKey: `official_sections.${field.path}`,
     type: field.type,
     required: false,
-    source: `CBDT-${year}-schema-v1.2`,
+    source: `CBDT-${year}-${schemaVersion}`,
   }));
   return fields.concat(officialFields);
 }
@@ -224,7 +238,7 @@ function validateOfficialSections(formCode, sections = {}, manifest) {
   }
 }
 
-function validateFilingData(formCode, assessmentYear, data = {}) {
+function validateFilingData(formCode, assessmentYear, data = {}, { enforceRequired = false } = {}) {
   const category = formCode === 'ITR-1' ? 'ITR1' : formCode === 'ITR-2' ? 'ITR2' : formCode;
   const year = assertSupportedAssessmentYear(assessmentYear);
   const manifest = getOfficialManifest(year);
@@ -236,6 +250,19 @@ function validateFilingData(formCode, assessmentYear, data = {}) {
   const allowedKeys = new Set(Object.keys(schema.properties || {}));
   for (const key of Object.keys(data)) {
     if (!allowedKeys.has(key)) throw new Error(`Unsupported ${category} field: ${key}`);
+    const expectedType = schema.properties[key]?.type;
+    if (key !== 'official_sections' && expectedType && data[key] !== undefined && !matchesOfficialType(data[key], expectedType)) {
+      throw new Error(`${category} field ${key} must be ${expectedType}.`);
+    }
+  }
+  if (enforceRequired) {
+    const requiredSet = REQUIRED_FILING_FIELDS[category] || new Set();
+    for (const reqKey of requiredSet) {
+      const val = data[reqKey];
+      if (val === undefined || val === null || (typeof val === 'string' && !val.trim())) {
+        throw new Error(`${category} field ${reqKey} is required.`);
+      }
+    }
   }
   if (data.official_sections !== undefined && (!data.official_sections || typeof data.official_sections !== 'object' || Array.isArray(data.official_sections))) {
     throw new Error('official_sections must be an object when provided.');

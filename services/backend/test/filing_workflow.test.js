@@ -6,6 +6,7 @@ const {
   UPLOAD_PURPOSES,
   normalizePurpose,
   normalizeAssessmentYear,
+  getFilingSchemaVersion,
   formFieldRegistry,
   canonicalizeFilingData,
   validateFilingData,
@@ -65,4 +66,20 @@ test('applies the official leaf-field manifest to ITR extraction validation', ()
     assessment_year: '2026-27',
     official_sections: { PersonalInfo: { UnknownField: 'x' } },
   }, 'ITR1'), /Unsupported official field/);
+});
+
+test('derives per-form schemaVersion from the official manifest source URL (ITR-02)', () => {
+  assert.equal(getFilingSchemaVersion('ITR1', '2026-27'), 'itr1-ay2026-v1.1');
+  assert.equal(getFilingSchemaVersion('ITR2', '2026-27'), 'itr2-ay2026-v1.2');
+  assert.equal(getFilingSchemaVersion('ITR1', '2025-26'), 'itr1-ay2025-v1.2');
+  assert.equal(getFilingSchemaVersion('ITR2', '2025-26'), 'itr2-ay2025-v1.2');
+});
+
+test('enforces top-level field types and required fields in validateFilingData and formFieldRegistry (ITR-03)', () => {
+  assert.throws(() => validateFilingData('ITR1', '2025-26', {}, { enforceRequired: true }), /pan is required/i);
+  assert.throws(() => validateFilingData('ITR1', '2025-26', { pan: 123 }), /pan must be string/i);
+  assert.throws(() => validateFilingData('ITR1', '2025-26', { pan: 'ABCDE1234F', salary_gross: 'abc' }), /salary_gross must be number/i);
+  const fields = formFieldRegistry('ITR1');
+  const panField = fields.find(field => field.fieldKey === 'pan');
+  assert.equal(panField?.required, true);
 });

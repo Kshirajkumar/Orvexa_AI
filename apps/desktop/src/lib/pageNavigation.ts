@@ -16,6 +16,11 @@ const PAGE_DETAILS: Record<Page, { label: string; aliases: string[]; next: strin
     aliases: ['data extraction review', 'extraction review', 'review extractions'],
     next: 'Select an extracted document to inspect and verify its fields.',
   },
+  filing: {
+    label: 'ITR Filing Cases',
+    aliases: ['itr filing', 'filing cases', 'itr-1', 'itr-2', 'filing'],
+    next: 'Create or select an ITR-1 or ITR-2 filing case, link documents, and review versions.',
+  },
   whatsapp: {
     label: 'Client Inbox',
     aliases: ['client inbox', 'whatsapp', 'inbox', 'messages'],

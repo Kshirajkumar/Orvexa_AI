@@ -551,7 +551,8 @@ export function ExtractPage() {
         let currentDocId = nextItem.documentId || '';
 
         try {
-          const useLocalOpenRouter = (await resolveAiProvider()) === 'local';
+          const isItrItem = nextItem.category === 'ITR1' || nextItem.category === 'ITR2';
+          const useLocalOpenRouter = !isItrItem && (await resolveAiProvider()) === 'local';
           let fileForExtraction = nextItem.localFile;
 
           if (nextItem.source === 'upload') {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import { Component, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 import { getCurrent, onOpenUrl } from '@tauri-apps/plugin-deep-link';
 import { AppProvider, useAppState } from './state/store';
 import { Titlebar } from './components/Titlebar';
@@ -7,21 +7,55 @@ import { Chat } from './components/Chat';
 import { AuthPage } from './pages/AuthPage';
 import { apiGetMeWithToken } from './lib/api';
 import { useDispatch } from './state/store';
-import { OnboardingFlow } from './pages/OnboardingFlow';
 import { Dashboard } from './pages/Dashboard';
-import { ExtractPage } from './pages/Extract';
-import { ExtractionReviewPage } from './pages/ExtractionReview';
-import { WhatsAppPage } from './pages/WhatsApp';
-import { FilesPage } from './pages/Files';
-import { DeadlinesPage } from './pages/Deadlines';
-import { GeneratePage } from './pages/Generate';
-import { ClientsPage, SettingsPage } from './pages/Other';
-import { ProfilePage } from './pages/Profile';
-import { SubscriptionsPage } from './pages/Subscriptions';
 import { AppTour, markTourWelcomeSeen, shouldShowTourWelcome, TourWelcome } from './components/AppTour';
 import { ToastHost } from './components/ToastHost';
 import './styles/navigation.css';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+
+const OnboardingFlow = lazy(() => import('./pages/OnboardingFlow').then(m => ({ default: m.OnboardingFlow })));
+const ExtractPage = lazy(() => import('./pages/Extract').then(m => ({ default: m.ExtractPage })));
+const ExtractionReviewPage = lazy(() => import('./pages/ExtractionReview').then(m => ({ default: m.ExtractionReviewPage })));
+const FilingCasePage = lazy(() => import('./pages/FilingCasePage').then(m => ({ default: m.FilingCasePage })));
+const WhatsAppPage = lazy(() => import('./pages/WhatsApp').then(m => ({ default: m.WhatsAppPage })));
+const FilesPage = lazy(() => import('./pages/Files').then(m => ({ default: m.FilesPage })));
+const DeadlinesPage = lazy(() => import('./pages/Deadlines').then(m => ({ default: m.DeadlinesPage })));
+const GeneratePage = lazy(() => import('./pages/Generate').then(m => ({ default: m.GeneratePage })));
+const ClientsPage = lazy(() => import('./pages/Other').then(m => ({ default: m.ClientsPage })));
+const SettingsPage = lazy(() => import('./pages/Other').then(m => ({ default: m.SettingsPage })));
+const ProfilePage = lazy(() => import('./pages/Profile').then(m => ({ default: m.ProfilePage })));
+const SubscriptionsPage = lazy(() => import('./pages/Subscriptions').then(m => ({ default: m.SubscriptionsPage })));
+
+class PageErrorBoundary extends Component<{ children: ReactNode; resetKey: string }, { hasError: boolean }> {
+  state = { hasError: false };
+  static getDerivedStateFromError() { return { hasError: true }; }
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
+      this.setState({ hasError: false });
+    }
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="page-loading-fallback" role="alert" style={{ padding: 32, textAlign: 'center' }}>
+          <p style={{ marginBottom: 12 }}>This screen could not be loaded.</p>
+          <button type="button" className="btn btn-primary" onClick={() => this.setState({ hasError: false })}>
+            Retry
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function PageFallback() {
+  return (
+    <div className="page-loading-fallback" aria-busy="true" style={{ padding: 32, opacity: 0.7 }}>
+      Loading workspace…
+    </div>
+  );
+}
 
 function Shell() {
   const s = useAppState();
@@ -81,13 +115,20 @@ function Shell() {
 
   // Authenticated but onboarding not complete → show onboarding flow
   if (!s.currentUser.onboardingComplete) {
-    return <OnboardingFlow />;
+    return (
+      <PageErrorBoundary resetKey="onboarding">
+        <Suspense fallback={<PageFallback />}>
+          <OnboardingFlow />
+        </Suspense>
+      </PageErrorBoundary>
+    );
   }
 
   const Page = {
     dashboard: Dashboard,
     extract: ExtractPage,
     'extraction-review': ExtractionReviewPage,
+    filing: FilingCasePage,
     whatsapp: WhatsAppPage,
     files: FilesPage,
     deadlines: DeadlinesPage,
@@ -105,7 +146,11 @@ function Shell() {
         <Sidebar />
         <main className={`main${s.page === 'whatsapp' ? ' main-inbox' : ''}`}>
           <div key={s.page} className="page-transition">
-            {s.page === 'settings' ? <SettingsPage onStartTour={startTour} /> : <Page />}
+            <PageErrorBoundary resetKey={s.page}>
+              <Suspense fallback={<PageFallback />}>
+                {s.page === 'settings' ? <SettingsPage onStartTour={startTour} /> : <Page />}
+              </Suspense>
+            </PageErrorBoundary>
           </div>
         </main>
         <Chat />

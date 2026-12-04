@@ -36,6 +36,7 @@ const PAGE_TITLES: Record<Page, string> = {
   dashboard: 'Dashboard',
   extract: 'Invoice Extraction',
   'extraction-review': 'Data Extraction Review',
+  filing: 'ITR Filing Cases',
   whatsapp: 'Client Inbox',
   files: 'Client Folders',
   deadlines: 'Deadlines',

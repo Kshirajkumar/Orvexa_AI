@@ -34,6 +34,10 @@ const {
   processDocumentExtraction,
   GeminiProviderAdapter,
 } = require('../lib/extractionEngine');
+const {
+  canonicalResultToExtractionPayload,
+  runPythonExtractionWorker,
+} = require('../lib/pythonExtractionBridge');
 
 /**
  * POST /api/v1/extraction/process
@@ -116,8 +120,18 @@ router.post('/process', async (req, res) => {
       return res.status(409).json({ success: false, message: 'This document has not been migrated to private cloud storage.' });
     }
     const mimeType = doc.mime_type || getMimeType(doc.file_type || 'PDF');
-    if (!['application/pdf', 'image/png', 'image/jpeg', 'image/webp'].includes(mimeType)) {
-      return res.status(415).json({ success: false, message: 'AI extraction currently supports PDF, PNG, JPEG, and WEBP documents.' });
+    const ALLOWED_EXTRACTION_MIMES = [
+      'application/pdf',
+      'image/png',
+      'image/jpeg',
+      'image/webp',
+      'application/json',
+      'text/csv',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/vnd.ms-excel',
+    ];
+    if (!ALLOWED_EXTRACTION_MIMES.includes(mimeType)) {
+      return res.status(415).json({ success: false, message: 'Extraction supports PDF, PNG, JPEG, WEBP, JSON, CSV, and Excel documents.' });
     }
 
     const { data: claimedDocument, error: processingError } = await supabase.from('documents_metadata')
@@ -136,7 +150,97 @@ router.post('/process', async (req, res) => {
       return res.status(409).json({ success: false, code: 'EXTRACTION_IN_PROGRESS', message: 'This document is already being extracted. Wait for the current run to finish before retrying.' });
     }
 
-    // Step 3: Delegate execution to deep ExtractionEngine
+    // Step 2b: Deterministic-first Tier 0 / Tier 1 / Security Gate via isolated Python worker
+    const isDeterministicEligible = [
+      'application/json',
+      'text/csv',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/vnd.ms-excel',
+    ].includes(mimeType) || ['ITR1', 'ITR2', 'Form16', 'BankStatement', 'IncomeTax'].includes(docCategory);
+
+    if (isDeterministicEligible) {
+      try {
+        const fileBuffer = await downloadDocument(doc);
+        const workerResult = await runPythonExtractionWorker({
+          buffer: fileBuffer,
+          fileName: doc.file_name,
+          docId: doc.id,
+          clientId: doc.client_id,
+          firmId: req.user.id,
+          assessmentYear: doc.assessment_year || '2026-27',
+          category: docCategory,
+        });
+
+        if (workerResult.pipeline_state === 'QUARANTINED') {
+          await supabase.from('documents_metadata').update({
+            extraction_status: 'failed',
+            extraction_error: workerResult.error?.message || 'Document quarantined by security gate.',
+            updated_at: new Date().toISOString(),
+          }).eq('id', doc.id).eq('client_id', doc.client_id);
+          return res.status(422).json({
+            success: false,
+            code: workerResult.error?.code || 'QUARANTINED',
+            message: workerResult.error?.message || 'Document failed intake security checks.',
+          });
+        }
+
+        if (workerResult.pipeline_state === 'AWAITING_PASSWORD') {
+          await supabase.from('documents_metadata').update({
+            extraction_status: 'awaiting_password',
+            updated_at: new Date().toISOString(),
+          }).eq('id', doc.id).eq('client_id', doc.client_id);
+          return res.status(409).json({
+            success: false,
+            code: 'AWAITING_PASSWORD',
+            message: workerResult.error?.message || 'This PDF is password-protected.',
+          });
+        }
+
+        if (workerResult.pipeline_state === 'EXTRACTED' && Array.isArray(workerResult.records) && workerResult.records.length > 0) {
+          const mapped = canonicalResultToExtractionPayload(workerResult);
+          const qualityWarnings = validateExtractedDataQuality(mapped.extractedData, docCategory);
+          const combinedWarnings = [...mapped.reviewWarnings, ...qualityWarnings];
+          const versionResult = await saveExtractionVersion({
+            userId: req.user.id,
+            document: doc,
+            data: mapped.extractedData,
+            category: docCategory,
+            versionKind: 'deterministic',
+            fieldConfidence: mapped.fieldConfidence,
+            fieldEvidence: mapped.fieldEvidence,
+            confidenceSource: 'deterministic_worker',
+            validationWarnings: combinedWarnings,
+            supabaseClient: supabase,
+          });
+          const { data: updatedDoc, error: updateErr } = await supabase
+            .from('documents_metadata')
+            .update({
+              status: 'Extracted',
+              extraction_status: 'completed',
+              extracted_data: mapped.extractedData,
+              category: docCategory,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', doc.id)
+            .eq('client_id', doc.client_id)
+            .select()
+            .single();
+          if (updateErr) throw updateErr;
+          return res.json({
+            success: true,
+            source: 'deterministic_worker',
+            data: updatedDoc,
+            extraction_version: versionResult?.version || null,
+            review_warnings: combinedWarnings,
+          });
+        }
+      } catch (workerError) {
+        // Log stage only (never PII) and fall through to AI fallback if deterministic path did not complete
+        console.warn(`[Extraction] Deterministic worker fallback for doc=${doc.id}: ${workerError.code || workerError.message}`);
+      }
+    }
+
+    // Step 3: Delegate execution to deep ExtractionEngine (AI fallback)
     const geminiConfig = await getGeminiConfig(req.user.id);
     extractionRunId = await startExtractionRun({
       userId: req.user.id,

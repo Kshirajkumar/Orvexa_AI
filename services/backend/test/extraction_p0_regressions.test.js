@@ -77,7 +77,7 @@ test('Gemini extraction delegates timeout cleanup to the shared provider helper'
 });
 
 test('unsupported MIME types are rejected before a durable extraction run starts', () => {
-  const mimeCheck = routeSource.indexOf("AI extraction currently supports PDF, PNG, JPEG, and WEBP documents.");
+  const mimeCheck = routeSource.indexOf('ALLOWED_EXTRACTION_MIMES');
   const runStart = routeSource.indexOf('extractionRunId = await startExtractionRun');
   assert.ok(mimeCheck >= 0 && mimeCheck < runStart);
 });
