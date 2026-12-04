@@ -260,6 +260,42 @@ mod tests {
     }
 }
 
+fn sweep_opened_documents_dir(open_dir: &std::path::Path, max_age: std::time::Duration) {
+    let Ok(entries) = std::fs::read_dir(open_dir) else { return; };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() { continue; }
+        let should_remove = if max_age.is_zero() {
+            true
+        } else {
+            entry.metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|modified| now.duration_since(modified).ok())
+                .map(|age| age >= max_age)
+                .unwrap_or(true)
+        };
+        if should_remove {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+#[tauri::command]
+fn cleanup_opened_documents(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    let open_dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|error| format!("Could not resolve cache directory: {error}"))?
+        .join("opened-documents");
+    if open_dir.exists() {
+        sweep_opened_documents_dir(&open_dir, std::time::Duration::ZERO);
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut builder = tauri::Builder::default();
@@ -278,6 +314,7 @@ pub fn run() {
     builder
         .invoke_handler(tauri::generate_handler![
             open_file_with_default_app,
+            cleanup_opened_documents,
             save_openrouter_api_key,
             get_openrouter_api_key,
             has_openrouter_api_key,
@@ -286,6 +323,15 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            {
+                use tauri::Manager;
+                if let Ok(cache_dir) = app.path().app_cache_dir() {
+                    let open_dir = cache_dir.join("opened-documents");
+                    if open_dir.exists() {
+                        sweep_opened_documents_dir(&open_dir, std::time::Duration::from_secs(60 * 60));
+                    }
+                }
+            }
             #[cfg(windows)]
             app.get_webview_window("main")
                 .expect("main window is missing")

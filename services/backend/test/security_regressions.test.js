@@ -106,7 +106,7 @@ test('backend defaults deny oversized bodies and expose only a public health sum
   assert.match(indexSource, /DEFAULT_BODY_LIMIT = '1mb'/);
   assert.doesNotMatch(indexSource, /limit: '100mb'/);
   assert.match(indexSource, /app\.get\('\/api\/v1\/health', \(_req, res\)/);
-  assert.match(indexSource, /app\.get\('\/api\/v1\/health\/detailed', requireAuth/);
+  assert.match(indexSource, /app\.get\('\/api\/v1\/health\/detailed', requireOpsToken/);
   assert.doesNotMatch(indexSource, /origin: '\*'/);
   assert.doesNotMatch(indexSource, /message: 'Internal server error',[\s\S]*err\.message/);
 });

@@ -83,6 +83,25 @@ function normalizeWaitlistSubmission(body) {
   return { email, name, country };
 }
 
+const OBJECT_SURVEY_FIELDS = new Set([
+  'doc_type_mix',
+  'team_roles',
+  'staff_breakdown'
+]);
+
+function isValidJsonLeaf(value) {
+  return (typeof value === 'string' && value.length <= 2000)
+    || (typeof value === 'number' && Number.isFinite(value) && value >= -1e12 && value <= 1e12)
+    || typeof value === 'boolean';
+}
+
+function isValidStructuredRecord(obj) {
+  if (!isRecord(obj)) return false;
+  const entries = Object.entries(obj);
+  if (entries.length > 30) return false;
+  return entries.every(([k, v]) => typeof k === 'string' && k.length > 0 && k.length <= 80 && isValidJsonLeaf(v));
+}
+
 function normalizeSurveySubmission(body) {
   if (!isRecord(body) || body.research_consent !== true) return null;
   const email = normalizeEmail(body.email);
@@ -98,18 +117,13 @@ function normalizeSurveySubmission(body) {
     if (!Object.prototype.hasOwnProperty.call(body, field)) continue;
     const value = body[field];
     if (
-      (typeof value === 'string' && value.length <= 2000)
-      || (typeof value === 'number' && Number.isFinite(value) && value >= -1e12 && value <= 1e12)
-      || typeof value === 'boolean'
+      isValidJsonLeaf(value)
       || (
         Array.isArray(value)
         && value.length <= 100
-        && value.every(item =>
-          (typeof item === 'string' && item.length <= 500)
-          || (typeof item === 'number' && Number.isFinite(item) && item >= -1e12 && item <= 1e12)
-          || typeof item === 'boolean'
-        )
+        && value.every(item => isValidJsonLeaf(item) || (field === 'pain_points' && isValidStructuredRecord(item)))
       )
+      || (OBJECT_SURVEY_FIELDS.has(field) && isValidStructuredRecord(value))
     ) {
       submission[field] = value;
     } else {
@@ -268,22 +282,22 @@ function createWebsiteSubmissionsRouter({
 
       if (await isEmailVerified(submission.email)) {
         await updateWaitlistVerification(submission.email);
-        return res.status(inserted ? 201 : 200).json({
+        return res.status(202).json({
           success: true,
-          verificationRequired: false
+          verificationRequired: true
         });
       }
 
       const verification = await requestEmailVerification(submission.email, 'waitlist');
       if (verification === 'already_verified') {
         await updateWaitlistVerification(submission.email);
-        return res.status(inserted ? 201 : 200).json({
+        return res.status(202).json({
           success: true,
-          verificationRequired: false
+          verificationRequired: true
         });
       }
       if (verification !== 'verification_sent') return unavailable(res);
-      return res.status(inserted ? 201 : 200).json({
+      return res.status(202).json({
         success: true,
         verificationRequired: true
       });
@@ -316,7 +330,7 @@ function createWebsiteSubmissionsRouter({
 
       const { error } = await supabase.from('validation_survey').insert(submission);
       if (error?.code === '23505') {
-        return res.status(200).json({ success: true });
+        return res.status(202).json({ success: true, verificationRequired: true });
       }
       if (error) {
         if (INPUT_ERROR_CODES.has(String(error.code))) {
@@ -324,7 +338,7 @@ function createWebsiteSubmissionsRouter({
         }
         return handleUnexpectedError(res, error, 'Research survey submission');
       }
-      return res.status(201).json({ success: true });
+      return res.status(202).json({ success: true, verificationRequired: true });
     } catch (error) {
       return handleUnexpectedError(res, error, 'Research survey submission');
     }

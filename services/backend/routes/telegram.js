@@ -836,7 +836,10 @@ router.post('/clients/:clientId/read', requireAuth, async (req, res) => {
       .eq('is_read', false);
     if (error) throw error;
     return res.json({ success: true });
-  } catch (error) { return res.status(500).json({ success: false, message: error.message }); }
+  } catch (error) {
+    console.error('[Telegram] mark-read failed:', error.message);
+    return res.status(500).json({ success: false, message: 'Telegram messages could not be marked as read.' });
+  }
 });
 
 router.get('/clients/:clientId/messages', requireAuth, async (req, res) => {
@@ -869,7 +872,10 @@ router.get('/clients/:clientId/messages', requireAuth, async (req, res) => {
       linked: Boolean(client?.telegram_chat_id),
       data: messages.map(publicTelegramMessage)
     });
-  } catch (error) { return res.status(500).json({ success: false, message: error.message }); }
+  } catch (error) {
+    console.error('[Telegram] message list failed:', error.message);
+    return res.status(500).json({ success: false, message: 'Telegram messages could not be loaded.' });
+  }
 });
 
 router.post('/clients/:clientId/messages/:messageId/download', requireAuth, (_req, res) => {
@@ -918,7 +924,10 @@ router.post('/send', requireAuth, async (req, res) => {
       await supabase.from('telegram_messages').update({ delivery_status: 'failed' }).eq('provider_message_id', providerMessageId).eq('direction', 'outbound');
       throw error;
     }
-  } catch (error) { return res.status(500).json({ success: false, message: error.message }); }
+  } catch (error) {
+    console.error('[Telegram] send failed:', error.message);
+    return res.status(500).json({ success: false, message: 'The Telegram message could not be sent.' });
+  }
 });
 
 const TELEGRAM_EDIT_WINDOW_MS = 48 * 60 * 60 * 1000;
@@ -989,7 +998,8 @@ router.patch('/clients/:clientId/messages/:messageId', requireAuth, async (req, 
     if (updateError) throw updateError;
     return res.json({ success: true, data: updated });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    console.error('[Telegram] edit failed:', error.message);
+    return res.status(500).json({ success: false, message: 'The Telegram message could not be edited.' });
   }
 });
 
@@ -1047,7 +1057,8 @@ router.delete('/clients/:clientId/messages/:messageId', requireAuth, async (req,
 
     return res.json({ success: true, data: { id: messageId, unsentFromTelegram } });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    console.error('[Telegram] delete failed:', error.message);
+    return res.status(500).json({ success: false, message: 'The Telegram message could not be deleted.' });
   }
 });
 

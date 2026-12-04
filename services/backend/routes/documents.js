@@ -25,6 +25,7 @@ const {
   uploadDocument
 } = require('../lib/documentStorage');
 const { consume, RateLimiterUnavailableError } = require('../lib/rateLimiter');
+const { matchesFileSignature, sanitizeCsvFormulaBuffer } = require('../lib/fileValidation');
 
 function normalizeFileType(fileType, fileName) {
   const extension = String(fileName || '').split('.').pop().toLowerCase();
@@ -35,36 +36,6 @@ function normalizeFileType(fileType, fileName) {
   const expectedType = types[extension];
   if (!expectedType || (fileType && String(fileType).toUpperCase() !== expectedType)) return null;
   return expectedType;
-}
-
-function matchesFileSignature(fileType, buffer) {
-  const startsWith = (...bytes) => bytes.every((byte, index) => buffer[index] === byte);
-  switch (fileType) {
-    case 'PDF': return buffer.subarray(0, 5).toString('ascii') === '%PDF-';
-    case 'PNG': return startsWith(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
-    case 'JPG':
-    case 'JPEG': return startsWith(0xff, 0xd8, 0xff);
-    case 'WEBP': return buffer.subarray(0, 4).toString('ascii') === 'RIFF'
-      && buffer.subarray(8, 12).toString('ascii') === 'WEBP';
-    case 'XLS':
-    case 'DOC': return startsWith(0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1);
-    case 'XLSX':
-      return startsWith(0x50, 0x4b, 0x03, 0x04)
-        && buffer.includes(Buffer.from('xl/workbook.xml'))
-        && !buffer.includes(Buffer.from('vbaProject.bin'));
-    case 'DOCX':
-      return startsWith(0x50, 0x4b, 0x03, 0x04)
-        && buffer.includes(Buffer.from('[Content_Types].xml'))
-        && buffer.includes(Buffer.from('word/document.xml'));
-    case 'CSV':
-    case 'OTHER':
-      try {
-        return !buffer.includes(0) && new TextDecoder('utf-8', { fatal: true }).decode(buffer).length > 0;
-      } catch {
-        return false;
-      }
-    default: return false;
-  }
 }
 // --- In-Memory Fallback ---
 let fallbackDocuments = [
@@ -169,7 +140,7 @@ router.get('/', async (req, res) => {
     if (configMessage) {
       return res.status(503).json({ success: false, message: configMessage });
     }
-    res.status(500).json({ success: false, message: err.message });
+    res.status(500).json({ success: false, message: 'Documents could not be loaded.' });
   }
 });
 
@@ -191,7 +162,8 @@ router.get('/:id', async (req, res) => {
     if (!doc) return res.status(404).json({ success: false, message: 'Document not found' });
     res.json({ success: true, source: 'demo', data: doc });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    console.error(`[Documents] Single lookup failed for ${req.params.id}:`, err.message);
+    res.status(500).json({ success: false, message: 'Document could not be loaded.' });
   }
 });
 
@@ -641,9 +613,13 @@ router.get('/:id/versions/:versionId/file', async (req, res) => {
       status: 'completed'
     }]);
     if (auditError) return res.status(503).json({ success: false, message: 'Could not record this document access. Please try again.' });
-    const buffer = await downloadDocument(version.storage_bucket, version.storage_object_path);
+    const rawBuffer = await downloadDocument(version.storage_bucket, version.storage_object_path);
+    const mimeType = normalizeMimeType(version.mime_type);
+    const buffer = mimeType === 'text/csv' || String(version.file_name || '').toLowerCase().endsWith('.csv')
+      ? sanitizeCsvFormulaBuffer(rawBuffer)
+      : rawBuffer;
     res.setHeader('Cache-Control', 'private, no-store');
-    res.setHeader('Content-Type', normalizeMimeType(version.mime_type));
+    res.setHeader('Content-Type', mimeType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Disposition', 'attachment');
     return res.send(buffer);
@@ -690,7 +666,10 @@ router.get('/:id/file', async (req, res) => {
       status: 'completed'
     }]);
     if (auditError) return res.status(503).json({ success: false, message: 'Could not record this document access. Please try again.' });
-    const buffer = await downloadDocument(storageObject.bucket, storageObject.objectKey);
+    const rawBuffer = await downloadDocument(storageObject.bucket, storageObject.objectKey);
+    const buffer = storageObject.mimeType === 'text/csv' || String(document.file_name || '').toLowerCase().endsWith('.csv')
+      ? sanitizeCsvFormulaBuffer(rawBuffer)
+      : rawBuffer;
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('Content-Type', storageObject.mimeType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -699,6 +678,64 @@ router.get('/:id/file', async (req, res) => {
   } catch (err) {
     console.error(`[Documents] Cloud download failed for ${req.params.id}:`, err.message);
     return res.status(500).json({ success: false, message: 'The cloud document could not be downloaded.' });
+  }
+});
+
+// Zero-buffer signed download URL (60s TTL) with fail-closed access audit.
+router.get('/:id/download-url', async (req, res) => {
+  try {
+    if (!isConnected || !supabase) {
+      return res.status(503).json({ success: false, message: 'Cloud document storage is unavailable.' });
+    }
+    const ownedClientIds = await getOwnedClientIds(req.user.id);
+    const { data: document, error } = await supabase
+      .from('documents_metadata')
+      .select('id, client_id, source, file_name, storage_bucket, storage_object_path, mime_type, file_sha256')
+      .eq('id', req.params.id)
+      .is('deletion_requested_at', null)
+      .in('client_id', ownedClientIds.length ? ownedClientIds : ['00000000-0000-0000-0000-000000000000'])
+      .maybeSingle();
+    if (error) throw error;
+    if (!document || document.source === 'Telegram') {
+      return res.status(404).json({ success: false, message: 'Document not found.' });
+    }
+    const storageObject = getCloudObject(document, req.user.id);
+    if (!storageObject) {
+      return res.status(409).json({ success: false, message: 'This document has not been migrated to private cloud storage yet.' });
+    }
+    const { error: auditError } = await supabase.from('document_file_activity').insert([{
+      document_id: document.id,
+      client_id: document.client_id,
+      user_id: req.user.id,
+      operation: 'downloaded',
+      file_name: document.file_name,
+      file_sha256: document.file_sha256 || null,
+      storage_bucket: storageObject.bucket,
+      storage_object_path: storageObject.objectKey,
+      status: 'completed'
+    }]);
+    if (auditError) {
+      return res.status(503).json({ success: false, message: 'Could not record this document access. Please try again.' });
+    }
+    const { data: signed, error: signError } = await supabase.storage
+      .from(storageObject.bucket)
+      .createSignedUrl(storageObject.objectKey, 60, { download: document.file_name || true });
+    if (signError || !signed?.signedUrl) {
+      return res.status(502).json({ success: false, message: 'Could not generate a download URL.' });
+    }
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.json({
+      success: true,
+      data: {
+        signedUrl: signed.signedUrl,
+        expiresInSeconds: 60,
+        fileName: document.file_name,
+        mimeType: storageObject.mimeType
+      }
+    });
+  } catch (err) {
+    console.error(`[Documents] Signed download URL failed for ${req.params.id}:`, err.message);
+    return res.status(500).json({ success: false, message: 'Could not generate a download URL.' });
   }
 });
 

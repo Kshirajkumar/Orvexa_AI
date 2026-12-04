@@ -79,7 +79,7 @@ test('waitlist accepts only valid consented fields and reports duplicate status'
     })
   });
 
-  assert.equal(response.status, 200);
+  assert.equal(response.status, 202);
   assert.deepEqual(await response.json(), {
     success: true,
     verificationRequired: true
@@ -158,10 +158,10 @@ test('already-verified waitlist addresses skip verification email and activate c
     })
   });
 
-  assert.equal(response.status, 201);
+  assert.equal(response.status, 202);
   assert.deepEqual(await response.json(), {
     success: true,
-    verificationRequired: false
+    verificationRequired: true
   });
   assert.deepEqual(rpcCalls, ['join_website_waitlist']);
   assert.deepEqual(updatedTables, ['website_verified_emails', 'website_waitlist']);
@@ -238,8 +238,8 @@ test('research duplicate is non-disclosing and rate-limit failures fail closed',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ email: 'alex@example.com', research_consent: true })
   });
-  assert.equal(duplicate.status, 200);
-  assert.deepEqual(await duplicate.json(), { success: true });
+  assert.equal(duplicate.status, 202);
+  assert.deepEqual(await duplicate.json(), { success: true, verificationRequired: true });
 
   let databaseCalls = 0;
   const limitedUrl = await startTestServer(t, {
@@ -313,7 +313,7 @@ test('verified survey submissions are saved directly and email verification cons
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ email: 'alex@example.com', research_consent: true })
   });
-  assert.equal(research.status, 201);
+  assert.equal(research.status, 202);
   assert.equal(inserted.email, 'alex@example.com');
   assert.equal(inserted.source, 'website');
 

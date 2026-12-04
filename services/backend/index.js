@@ -12,6 +12,7 @@
  * used only on the server.
  */
 
+const crypto = require('node:crypto');
 const express = require('express');
 const cors = require('cors');
 require('dotenv').config();
@@ -63,6 +64,7 @@ for (const origin of [
 function isAllowedCorsOrigin(origin) {
   if (!origin) return true;
   if (allowedOrigins.has(origin)) return true;
+  if (process.env.NODE_ENV === 'production') return false;
   try {
     const url = new URL(origin);
     return url.hostname === 'localhost' || url.hostname === '127.0.0.1';
@@ -88,14 +90,14 @@ app.use(cors({
   allowedHeaders: ['Content-Type', 'Authorization', 'X-File-Name', 'X-File-Mime-Type', 'X-Upload-Purpose', 'X-Upload-Purpose-Text', 'X-Assessment-Year', 'X-Client-Application']
 }));
 app.use('/api/v1/public/website', express.json({ limit: '64kb' }));
-// Route-specific parsers precede the 1 MB default and are the only routes
-// that accept large JSON payloads.
-app.use('/api/v1/documents', express.json({ limit: '25mb', verify: captureWhatsAppWebhookBody }));
-app.use('/api/v1/filing', express.json({ limit: '5mb' }));
+// Authenticate large-payload routes before parsing >1 MB JSON bodies so
+// unauthenticated callers cannot force 25 MB / 5 MB buffering.
+app.use('/api/v1/documents', requireAuth, express.json({ limit: '25mb' }));
+app.use('/api/v1/filing', requireAuth, express.json({ limit: '5mb' }));
 app.use('/api/v1/telegram', express.json({ limit: '2mb' }));
 app.use('/telegram', express.json({ limit: '2mb' }));
 app.use(express.json({ limit: DEFAULT_BODY_LIMIT, verify: captureWhatsAppWebhookBody }));
-app.use(express.urlencoded({ extended: true, limit: DEFAULT_BODY_LIMIT }));
+app.use(express.urlencoded({ extended: false, limit: '100kb' }));
 
 // Request logger
 app.use((req, res, next) => {
@@ -150,7 +152,16 @@ app.get('/api/v1/health', (_req, res) => {
   res.json({ status: 'ok', service: 'Orvexa Backend API' });
 });
 
-app.get('/api/v1/health/detailed', requireAuth, async (_req, res) => {
+function requireOpsToken(req, res, next) {
+  const expected = Buffer.from(process.env.OPS_HEALTH_TOKEN || '');
+  const given = Buffer.from(req.get('x-ops-token') || '');
+  const ok = expected.length >= 32
+    && given.length === expected.length
+    && crypto.timingSafeEqual(given, expected);
+  return ok ? next() : res.status(404).end();
+}
+
+app.get('/api/v1/health/detailed', requireOpsToken, async (_req, res) => {
   let dbStatus = 'demo_mode';
   let totalClients = 0;
   let cleanupTrackingStatus = 'not_checked';
@@ -292,7 +303,11 @@ app.listen(PORT, () => {
   telegramRouter.configureWebhook().catch((error) => {
     logger.error('TELEGRAM', 'webhook auto-configuration failed', { error });
   });
-  require('./lib/telegramScheduleWorker').startTelegramScheduleWorker();
-  require('./lib/storageCleanupWorker').startStorageCleanupWorker();
-  require('./lib/websiteEmailOutboxWorker').startWebsiteEmailOutboxWorker();
+  if (process.env.RUN_WORKERS !== 'false') {
+    require('./lib/telegramScheduleWorker').startTelegramScheduleWorker();
+    require('./lib/storageCleanupWorker').startStorageCleanupWorker();
+    require('./lib/websiteEmailOutboxWorker').startWebsiteEmailOutboxWorker();
+  } else {
+    logger.info('SERVER', 'background workers disabled on web process (RUN_WORKERS=false)');
+  }
 });

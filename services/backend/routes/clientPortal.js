@@ -28,22 +28,21 @@ const {
 } = require('../lib/documentStorage');
 const { validatePurposeHeaders } = require('../lib/filingWorkflow');
 const { getLinkedPortalClientId } = require('../lib/portalAccountLink');
+const { matchesFileSignature, sanitizeCsvFormulaBuffer } = require('../lib/fileValidation');
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const PORTAL_INVITE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{40,64}$/;
 const FILE_TYPES = new Map([
-  ['.pdf', { fileType: 'PDF', mimeTypes: ['application/pdf'], signature: buffer => buffer.subarray(0, 5).toString('ascii') === '%PDF-' }],
-  ['.png', { fileType: 'PNG', mimeTypes: ['image/png'], signature: buffer => buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) }],
-  ['.jpg', { fileType: 'JPG', mimeTypes: ['image/jpeg'], signature: buffer => buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255 }],
-  ['.jpeg', { fileType: 'JPEG', mimeTypes: ['image/jpeg'], signature: buffer => buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255 }],
-  ['.webp', { fileType: 'WEBP', mimeTypes: ['image/webp'], signature: buffer => buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP' }],
-  ['.csv', { fileType: 'CSV', mimeTypes: ['text/csv', 'text/plain', 'application/vnd.ms-excel'], signature: buffer => !buffer.includes(0) }],
+  ['.pdf', { fileType: 'PDF', mimeTypes: ['application/pdf'], signature: buffer => matchesFileSignature('PDF', buffer) }],
+  ['.png', { fileType: 'PNG', mimeTypes: ['image/png'], signature: buffer => matchesFileSignature('PNG', buffer) }],
+  ['.jpg', { fileType: 'JPG', mimeTypes: ['image/jpeg'], signature: buffer => matchesFileSignature('JPG', buffer) }],
+  ['.jpeg', { fileType: 'JPEG', mimeTypes: ['image/jpeg'], signature: buffer => matchesFileSignature('JPEG', buffer) }],
+  ['.webp', { fileType: 'WEBP', mimeTypes: ['image/webp'], signature: buffer => matchesFileSignature('WEBP', buffer) }],
+  ['.csv', { fileType: 'CSV', mimeTypes: ['text/csv', 'text/plain', 'application/vnd.ms-excel'], signature: buffer => matchesFileSignature('CSV', buffer) }],
   ['.xlsx', {
     fileType: 'XLSX',
     mimeTypes: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
-    signature: buffer => buffer.subarray(0, 4).toString('hex') === '504b0304'
-      && buffer.includes(Buffer.from('xl/workbook.xml'))
-      && !buffer.includes(Buffer.from('vbaProject.bin'))
+    signature: buffer => matchesFileSignature('XLSX', buffer)
   }]
 ]);
 
@@ -532,6 +531,11 @@ router.post('/invitations/register', async (req, res) => {
             message: 'This email already has a portal account linked to a client. Sign in with the existing password.',
           });
         }
+        const recheckedInvite = await inspectPortalInvite(token, email);
+        if (recheckedInvite.status === 'already_claimed') return sendAlreadyClaimedInvitation(res);
+        if (recheckedInvite.status !== 'valid') {
+          return res.status(409).json({ success: false, code: 'portal_invitation_invalid', message: 'This invitation is invalid, expired, or already used.' });
+        }
         const { data: updated, error: updateError } = await supabase.auth.admin.updateUserById(existingUserId, {
           password,
           email_confirm: true,
@@ -847,7 +851,8 @@ router.post(
       if (reservationError) throw reservationError;
       reservationId = reservation;
 
-      const { error: uploadError } = await supabase.storage.from(bucket).upload(objectKey, req.body, {
+      const uploadBuffer = fileType === 'CSV' ? sanitizeCsvFormulaBuffer(req.body) : req.body;
+      const { error: uploadError } = await supabase.storage.from(bucket).upload(objectKey, uploadBuffer, {
         contentType: mimeType,
         upsert: false
       });
@@ -859,7 +864,7 @@ router.post(
         client_name: req.portalClient.name,
         file_name: fileName,
         file_type: fileType,
-        file_size_kb: Number((req.body.length / 1024).toFixed(2)),
+        file_size_kb: Number((uploadBuffer.length / 1024).toFixed(2)),
         category: uploadPurpose.purpose.extractionCategory,
         upload_purpose_code: uploadPurpose.purpose.code,
         upload_purpose_text: uploadPurpose.purpose.customText,
@@ -869,7 +874,7 @@ router.post(
         status: 'Pending',
         storage_bucket: bucket,
         storage_object_path: objectKey,
-        file_sha256: sha256(req.body),
+        file_sha256: sha256(uploadBuffer),
         mime_type: mimeType,
         created_at: createdAt.toISOString()
       };

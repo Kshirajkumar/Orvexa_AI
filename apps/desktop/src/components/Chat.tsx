@@ -224,7 +224,7 @@ export function Chat() {
       </div>
 
       <div className="sugg"><div className="sugg-label">Quick actions</div><div className="sugg-list">
-        {SUGG.map(suggestion => <button key={suggestion.label} onClick={() => void ask(suggestion.label)} className="sugg-btn" disabled={isTyping}><Icon name={suggestion.icon} size={12} />{suggestion.label}</button>)}
+        {SUGG.map(suggestion => <button key={suggestion.label} onClick={() => { if (!mentionClient && !pendingSend) void ask(suggestion.label); }} className="sugg-btn" disabled={isTyping || Boolean(mentionClient) || Boolean(pendingSend)}><Icon name={suggestion.icon} size={12} />{suggestion.label}</button>)}
       </div></div>
 
       <div className="ch-f">
@@ -304,6 +304,18 @@ export function Chat() {
                 if (event.key === 'Escape') {
                   event.preventDefault();
                   setMentionDismissed(true);
+                  return;
+                }
+              }
+              if (event.key === 'Escape') {
+                if (pendingSend) {
+                  event.preventDefault();
+                  setPendingSend(null);
+                  return;
+                }
+                if (mentionClient) {
+                  event.preventDefault();
+                  setMentionClient(null);
                   return;
                 }
               }

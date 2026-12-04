@@ -19,12 +19,12 @@ import { CURRENT_SUPPORTED_ASSESSMENT_YEAR } from './assessmentYear';
 // Call this async function at every AI call site instead of the sync
 // isUsingLocalOpenRouterKey() check so the Credential Manager is consulted.
 export async function resolveAiProvider(): Promise<'local' | 'backend'> {
+  if (!isUsingLocalOpenRouterKey()) return 'backend';
   try {
     if (await hasOpenRouterApiKey()) return 'local';
   } catch {
     // Credential Manager unavailable (e.g. web browser preview) — fall through.
   }
-  if (isUsingLocalOpenRouterKey()) return 'local';
   return 'backend';
 }
 

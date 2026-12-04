@@ -1,5 +1,5 @@
 /**
- * TaxFlow.AI — WhatsApp Automation Routes
+ * Orvexa — WhatsApp Automation Routes
  *
  * Flow:
  *  1. Client sends text or media metadata on WhatsApp
@@ -20,7 +20,8 @@ const { getOwnedClientIds } = require('../lib/ownership');
 const { getSupabaseConfigurationMessage } = require('../lib/supabaseErrors');
 const { verifyWhatsAppWebhookSignature } = require('../lib/whatsappWebhookSecurity');
 const { isoDateTimeOffset } = require('../lib/dateDefaults');
-const { findUniquePhoneMatch } = require('../lib/whatsappMatching');
+const { findUniquePhoneMatch, normalizeWhatsAppDigits } = require('../lib/whatsappMatching');
+const { consume } = require('../lib/rateLimiter');
 
 const WA_ACCESS_TOKEN = process.env.WHATSAPP_ACCESS_TOKEN;
 const WA_PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID;
@@ -41,7 +42,7 @@ let fallbackMessages = [
   {
     id: 'msg-002',
     client_id: '11111111-1111-1111-1111-111111111111',
-    sender_phone: 'TaxFlow Bot', sender_name: 'TaxFlow AI Assistant',
+    sender_phone: 'Orvexa Bot', sender_name: 'Orvexa AI Assistant',
     direction: 'outbound', message_type: 'text',
     body: 'Please upload sensitive documents through your secure client portal.',
     status: 'sent', created_at: isoDateTimeOffset(-52, 2)
@@ -57,7 +58,7 @@ let fallbackMessages = [
   {
     id: 'msg-004',
     client_id: '22222222-2222-2222-2222-222222222222',
-    sender_phone: 'TaxFlow Bot', sender_name: 'TaxFlow AI Assistant',
+    sender_phone: 'Orvexa Bot', sender_name: 'Orvexa AI Assistant',
     direction: 'outbound', message_type: 'text',
     body: `📅 The due date for ITR-3 filing for AY ${ASSESSMENT_YEAR} is configured in the practice deadline. Please ensure all documents are submitted before the configured deadline. Need help?`,
     status: 'sent', created_at: isoDateTimeOffset(-51, 3)
@@ -83,7 +84,7 @@ router.get('/status', requireAuth, async (_req, res) => {
       phoneNumberId: WA_PHONE_NUMBER_ID
     });
   } catch (err) {
-    return res.status(500).json({ success: false, connected: false, message: err.message });
+    return res.status(500).json({ success: false, connected: false, message: 'WhatsApp status could not be checked.' });
   }
 });
 
@@ -110,7 +111,7 @@ router.get('/messages', requireAuth, async (req, res) => {
     if (configMessage) {
       return res.status(503).json({ success: false, message: configMessage });
     }
-    res.status(500).json({ success: false, message: err.message });
+    res.status(500).json({ success: false, message: 'WhatsApp messages could not be loaded.' });
   }
 });
 
@@ -174,16 +175,33 @@ router.post('/webhook', async (req, res) => {
 
             let clientId = null;
             let clientName = null;
-            if (isConnected) {
-              const { data: clients, error: clientError } = await supabase
+            const senderDigits = normalizeWhatsAppDigits(senderPhone);
+            if (isConnected && senderDigits) {
+              const { data: digitMatches, error: digitError } = await supabase
                 .from('clients')
-                .select('id, name, phone')
-                .is('deletion_requested_at', null);
-              if (clientError) throw clientError;
-              const matched = findUniquePhoneMatch(clients, senderPhone);
-              if (matched) {
-                clientId = matched.id;
-                clientName = matched.name;
+                .select('id, name')
+                .eq('phone_digits', senderDigits)
+                .is('deletion_requested_at', null)
+                .limit(2);
+              if (!digitError) {
+                if (Array.isArray(digitMatches) && digitMatches.length === 1) {
+                  clientId = digitMatches[0].id;
+                  clientName = digitMatches[0].name;
+                }
+              } else if (digitError.code === '42703' || digitError.code === 'PGRST204') {
+                // Fallback if phone_digits migration has not been applied yet.
+                const { data: clients, error: clientError } = await supabase
+                  .from('clients')
+                  .select('id, name, phone')
+                  .is('deletion_requested_at', null);
+                if (clientError) throw clientError;
+                const matched = findUniquePhoneMatch(clients, senderPhone);
+                if (matched) {
+                  clientId = matched.id;
+                  clientName = matched.name;
+                }
+              } else {
+                throw digitError;
               }
             }
 
@@ -208,19 +226,32 @@ router.post('/webhook', async (req, res) => {
             }
             if (!insertedInbound) continue;
 
-            const replyText = buildAutoReply(msgType, bodyText, clientName);
-            await sendWhatsAppMessage(senderPhone, replyText);
+            let shouldReply = true;
+            if (isConnected && senderDigits) {
+              try {
+                const replyLimit = await consume(`whatsapp:autoreply:${senderDigits}`, 1, 86400);
+                shouldReply = replyLimit.allowed;
+              } catch {
+                // Fail open on rate limiter unavailability so inbound messages still get acknowledged once.
+                shouldReply = true;
+              }
+            }
 
-            if (isConnected) {
-              await supabase.from('whatsapp_messages').insert([{
-                client_id: clientId,
-                sender_phone: 'Orvexa Bot',
-                sender_name: 'Orvexa AI Assistant',
-                direction: 'outbound',
-                message_type: 'text',
-                body: replyText,
-                status: 'sent'
-              }]);
+            if (shouldReply) {
+              const replyText = buildAutoReply(msgType, bodyText, clientName);
+              await sendWhatsAppMessage(senderPhone, replyText);
+
+              if (isConnected) {
+                await supabase.from('whatsapp_messages').insert([{
+                  client_id: clientId,
+                  sender_phone: 'Orvexa Bot',
+                  sender_name: 'Orvexa AI Assistant',
+                  direction: 'outbound',
+                  message_type: 'text',
+                  body: replyText,
+                  status: 'sent'
+                }]);
+              }
             }
           } catch (messageError) {
             console.error('[WhatsApp] Inbound message failed:', messageError.message);
@@ -292,7 +323,7 @@ router.post('/send', requireAuth, async (req, res) => {
   } catch (err) {
     const status = Number.isInteger(err.status) && err.status >= 400 && err.status < 600 ? err.status : 502;
     console.error('[WhatsApp] Manual send failed:', err.message);
-    res.status(status).json({ success: false, message: status === 502 ? 'The WhatsApp message could not be sent.' : err.message });
+    res.status(status).json({ success: false, message: status >= 500 ? 'The WhatsApp message could not be sent.' : err.message });
   }
 });
 
