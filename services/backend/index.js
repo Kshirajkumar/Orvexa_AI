@@ -39,40 +39,12 @@ const filingRouter = require('./routes/filing');
 const { supabase, isConnected } = require('./db/supabase');
 const { captureWhatsAppWebhookBody } = require('./lib/whatsappWebhookSecurity');
 const { getRequestAttribution } = require('./lib/requestAttribution');
+const { corsOptions } = require('./lib/corsPolicy');
 const logger = require('./lib/logger');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
 const DEFAULT_BODY_LIMIT = '1mb';
-const allowedOrigins = new Set(
-  (process.env.ALLOWED_ORIGINS || '')
-    .split(',')
-    .map(origin => origin.trim())
-    .filter(Boolean)
-);
-for (const origin of [
-  'https://getorvexa.in',
-  'https://www.getorvexa.in',
-  'https://app.getorvexa.in',
-  'http://localhost:1420',
-  'http://127.0.0.1:1420',
-  'http://tauri.localhost',
-  'tauri://localhost'
-]) {
-  allowedOrigins.add(origin);
-}
-
-function isAllowedCorsOrigin(origin) {
-  if (!origin) return true;
-  if (allowedOrigins.has(origin)) return true;
-  if (process.env.NODE_ENV === 'production') return false;
-  try {
-    const url = new URL(origin);
-    return url.hostname === 'localhost' || url.hostname === '127.0.0.1';
-  } catch {
-    return false;
-  }
-}
 
 // ─── Middleware ────────────────────────────────────────────────
 // Render terminates the public connection at a trusted reverse proxy. This keeps
@@ -88,11 +60,7 @@ app.use((_req, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();
 });
-app.use(cors({
-  origin: (origin, callback) => callback(null, isAllowedCorsOrigin(origin)),
-  methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-File-Name', 'X-File-Mime-Type', 'X-Upload-Purpose', 'X-Upload-Purpose-Text', 'X-Assessment-Year', 'X-Client-Application']
-}));
+app.use(cors(corsOptions));
 app.use('/api/v1/public/website', express.json({ limit: '64kb' }));
 // Authenticate large-payload routes before parsing >1 MB JSON bodies so
 // unauthenticated callers cannot force 25 MB / 5 MB buffering.
