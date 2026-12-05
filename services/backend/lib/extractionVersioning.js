@@ -107,13 +107,19 @@ const KNOWN_FIELDS = Object.fromEntries(Object.entries(contracts.categories).map
   new Set(Object.keys(schema.properties || {})),
 ]));
 
+const LABEL_PUNCTUATION_RE = /[()\[\]{}:.,#]/g;
+const LABEL_NUMBER_RE = /\b(number|no\.)\b/g;
+const LABEL_SPACE_RE = /\s+/g;
+
 function normalizeLabel(label) {
-  return String(label || '')
+  const raw = String(label || '');
+  if (!raw) return '';
+  return raw
     .normalize('NFKC')
     .toLowerCase()
-    .replace(/[()\[\]{}:.,#]/g, ' ')
-    .replace(/\b(number|no\.)\b/g, 'no')
-    .replace(/\s+/g, ' ')
+    .replace(LABEL_PUNCTUATION_RE, ' ')
+    .replace(LABEL_NUMBER_RE, 'no')
+    .replace(LABEL_SPACE_RE, ' ')
     .trim();
 }
 

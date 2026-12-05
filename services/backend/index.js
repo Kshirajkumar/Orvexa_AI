@@ -15,6 +15,7 @@
 const crypto = require('node:crypto');
 const express = require('express');
 const cors = require('cors');
+const compression = require('compression');
 require('dotenv').config();
 
 // Import all route modules
@@ -78,6 +79,9 @@ function isAllowedCorsOrigin(origin) {
 // req.ip client-specific for portal rate limiting instead of using proxy IPs.
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
+if (process.env.DISABLE_COMPRESSION !== 'true') {
+  app.use(compression({ threshold: 1024 }));
+}
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
@@ -167,16 +171,20 @@ app.get('/api/v1/health/detailed', requireOpsToken, async (_req, res) => {
   let cleanupTrackingStatus = 'not_checked';
 
   if (isConnected) {
-    try {
-      const { count } = await supabase.from('clients').select('*', { count: 'exact', head: true });
-      totalClients = count || 0;
+    const [clientsResult, cleanupResult] = await Promise.allSettled([
+      supabase.from('clients').select('*', { count: 'exact', head: true }),
+      supabase.from('storage_cleanup_jobs').select('id', { count: 'exact', head: true })
+    ]);
+
+    if (clientsResult.status === 'fulfilled') {
+      totalClients = clientsResult.value?.count || 0;
       dbStatus = 'connected';
-    } catch {
+    } else {
       dbStatus = 'error';
     }
 
-    try {
-      const { error } = await supabase.from('storage_cleanup_jobs').select('id', { count: 'exact', head: true });
+    if (cleanupResult.status === 'fulfilled') {
+      const error = cleanupResult.value?.error;
       if (!error) {
         cleanupTrackingStatus = 'connected';
       } else if (error.code === 'PGRST205' || error.code === '42P01') {
@@ -186,7 +194,7 @@ app.get('/api/v1/health/detailed', requireOpsToken, async (_req, res) => {
       } else {
         cleanupTrackingStatus = 'error';
       }
-    } catch {
+    } else {
       cleanupTrackingStatus = 'error';
     }
   }

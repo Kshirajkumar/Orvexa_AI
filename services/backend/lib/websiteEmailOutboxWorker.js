@@ -8,9 +8,12 @@ const {
 const { decryptVerificationUrl } = require('./websiteEmailVerification');
 
 const POLL_INTERVAL_MS = 30_000;
+const MAX_IDLE_POLL_INTERVAL_MS = 120_000;
 const CLAIM_LIMIT = 10;
 let pollTimer = null;
 let polling = false;
+let running = false;
+let currentDelayMs = POLL_INTERVAL_MS;
 
 function renderEmailTemplate(template, variables = {}, html = false) {
   if (typeof template !== 'string') throw new Error('Email template content is missing.');
@@ -119,27 +122,45 @@ async function processWebsiteEmailOutboxBatch({
 }
 
 async function pollWebsiteEmailOutbox() {
-  if (!isConnected || !supabase || polling) return;
+  if (!isConnected || !supabase || polling) return 0;
   polling = true;
   try {
-    await processWebsiteEmailOutboxBatch();
+    const result = await processWebsiteEmailOutboxBatch();
+    return result?.processed || 0;
   } catch (error) {
     console.error('[Website Email] Could not process outbox jobs:', error.message);
+    return 0;
   } finally {
     polling = false;
   }
 }
 
-function startWebsiteEmailOutboxWorker() {
-  if (pollTimer || !isConnected || !supabase) return;
-  void pollWebsiteEmailOutbox();
-  pollTimer = setInterval(() => void pollWebsiteEmailOutbox(), POLL_INTERVAL_MS);
+function scheduleNextOutboxPoll() {
+  if (!running) return;
+  pollTimer = setTimeout(async () => {
+    const processed = await pollWebsiteEmailOutbox();
+    currentDelayMs = processed > 0
+      ? POLL_INTERVAL_MS
+      : Math.min(currentDelayMs * 2, MAX_IDLE_POLL_INTERVAL_MS);
+    scheduleNextOutboxPoll();
+  }, currentDelayMs);
   pollTimer.unref?.();
-  console.log('[Website Email] Transactional email outbox worker started (30-second polling).');
+}
+
+function startWebsiteEmailOutboxWorker() {
+  if (running || pollTimer || !isConnected || !supabase) return;
+  running = true;
+  currentDelayMs = POLL_INTERVAL_MS;
+  void pollWebsiteEmailOutbox().then((processed) => {
+    currentDelayMs = processed > 0 ? POLL_INTERVAL_MS : POLL_INTERVAL_MS * 2;
+    scheduleNextOutboxPoll();
+  });
+  console.log('[Website Email] Transactional email outbox worker started (adaptive 30s-120s polling).');
 }
 
 function stopWebsiteEmailOutboxWorker() {
-  if (pollTimer) clearInterval(pollTimer);
+  running = false;
+  if (pollTimer) clearTimeout(pollTimer);
   pollTimer = null;
 }
 

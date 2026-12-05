@@ -3,8 +3,11 @@ const telegramRouter = require('../routes/telegram');
 const { nextDailyRun } = require('./scheduleTime');
 
 const POLL_INTERVAL_MS = 15_000;
+const MAX_IDLE_POLL_INTERVAL_MS = 60_000;
 let pollTimer = null;
 let polling = false;
+let running = false;
+let currentDelayMs = POLL_INTERVAL_MS;
 
 async function finishSchedule(schedule, succeeded, errorMessage = null) {
   const nextRunAt = succeeded && schedule.repeat_mode === 'daily'
@@ -31,12 +34,14 @@ async function deliverSchedule(schedule) {
 }
 
 async function processDueTelegramSchedules() {
-  if (!isConnected || polling) return;
+  if (!isConnected || polling) return 0;
   polling = true;
+  let processedCount = 0;
   try {
     const { data: schedules, error } = await supabase.rpc('claim_due_telegram_message_schedules', { p_limit: 20 });
     if (error) throw error;
     for (const schedule of schedules || []) {
+      processedCount += 1;
       try {
         await deliverSchedule(schedule);
       } catch (error) {
@@ -59,18 +64,35 @@ async function processDueTelegramSchedules() {
   } finally {
     polling = false;
   }
+  return processedCount;
+}
+
+function scheduleNextTelegramPoll() {
+  if (!running) return;
+  pollTimer = setTimeout(async () => {
+    const processed = await processDueTelegramSchedules();
+    currentDelayMs = processed > 0
+      ? POLL_INTERVAL_MS
+      : Math.min(currentDelayMs * 2, MAX_IDLE_POLL_INTERVAL_MS);
+    scheduleNextTelegramPoll();
+  }, currentDelayMs);
+  pollTimer.unref?.();
 }
 
 function startTelegramScheduleWorker() {
-  if (pollTimer || !isConnected) return;
-  void processDueTelegramSchedules();
-  pollTimer = setInterval(() => void processDueTelegramSchedules(), POLL_INTERVAL_MS);
-  pollTimer.unref?.();
-  console.log('[Schedule Worker] Telegram reminder scheduler started (15-second polling).');
+  if (running || pollTimer || !isConnected) return;
+  running = true;
+  currentDelayMs = POLL_INTERVAL_MS;
+  void processDueTelegramSchedules().then((processed) => {
+    currentDelayMs = processed > 0 ? POLL_INTERVAL_MS : POLL_INTERVAL_MS * 2;
+    scheduleNextTelegramPoll();
+  });
+  console.log('[Schedule Worker] Telegram reminder scheduler started (adaptive 15s-60s polling).');
 }
 
 function stopTelegramScheduleWorker() {
-  if (pollTimer) clearInterval(pollTimer);
+  running = false;
+  if (pollTimer) clearTimeout(pollTimer);
   pollTimer = null;
 }
 

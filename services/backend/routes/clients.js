@@ -9,6 +9,7 @@ const { supabase, isConnected } = require('../db/supabase');
 const { createClientPortalInvite, getOrCreateClientPortalInvite, getClientPortalInvitationLink, revokeClientPortalInvites } = require('../lib/clientPortalInvites');
 const telegramRouter = require('./telegram');
 const { getStorageBucket, isOwnedDocumentObject } = require('../lib/documentStorage');
+const { invalidateOwnedClientIds } = require('../lib/ownership');
 const { isClientAccount } = require('../lib/accountRoles');
 const { isoDateTimeOffset } = require('../lib/dateDefaults');
 
@@ -145,6 +146,7 @@ const clientsCacheVersions = new Map();
 function invalidateClientsCache(userId) {
   clientsCache.delete(userId);
   clientsCacheVersions.set(userId, (clientsCacheVersions.get(userId) || 0) + 1);
+  invalidateOwnedClientIds(userId);
 }
 
 function storeClientsCache(userId, clients) {
