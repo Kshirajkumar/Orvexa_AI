@@ -1,4 +1,4 @@
-# TaxFlow.AI Desktop
+# Orvexa Desktop
 
 The desktop client is a React 18 and TypeScript application built with Vite and wrapped with Tauri v2. It connects to the Express API in `services/backend`; cloud storage, authentication, and server-side AI features require a configured backend and Supabase project.
 

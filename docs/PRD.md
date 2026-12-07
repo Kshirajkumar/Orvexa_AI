@@ -1,4 +1,4 @@
-# Taxflow.AI — Product Requirements Document
+# Orvexa — Product Requirements Document
 
 | | |
 |---|---|
@@ -7,9 +7,9 @@
 | **Supersedes** | PRD v3.0 (14 October 2026) |
 | **Status** | Vision and requirements. Not a description of what is built today. |
 | **Current implementation baseline** | See [Product Status](product-status.md), reviewed 22 November 2026. The current repository is earlier than the full agent, filing, accounting, and submission vision described below. |
-| **Changes from v3.0** | Additions only. Replacing ledger software such as Tally and Zoho Books becomes a planned goal, and new requirements (Sections 6.4, 7.8 to 7.16 and 8.5, Appendix D) make Taxflow able to do everything those products do, with a design target of matching or exceeding them on accuracy, safety and speed. Nothing else in v3.0 is removed or reworded, except the ledger-software statements in Sections 3.3 and 7.7 and these header rows. |
+| **Changes from v3.0** | Additions only. Replacing ledger software such as Tally and Zoho Books becomes a planned goal, and new requirements (Sections 6.4, 7.8 to 7.16 and 8.5, Appendix D) make Orvexa able to do everything those products do, with a design target of matching or exceeding them on accuracy, safety and speed. Nothing else in v3.0 is removed or reworded, except the ledger-software statements in Sections 3.3 and 7.7 and these header rows. |
 | **Changes from v2.0 (carried from v3.0)** | Two changes only. (1) Replacing ledger software such as Tally and Zoho Books is no longer listed as a non-goal. (2) Submission to government portals is decided country by country, according to whether the government provides an API or other authorised submission channel for that filing. All other content is unchanged. |
-| **Inputs** | Product owner's updated vision; the CA Practice Suite demo snapshot in `docs/Claude Context/`; the repository audit dated 12 October 2026 (source document not currently present in this repository); public regulatory sources listed in Appendix B; the product owner's comparison of Taxflow with Tally and Zoho Books (v4.0) |
+| **Inputs** | Product owner's updated vision; the CA Practice Suite demo snapshot in `docs/Claude Context/`; the repository audit dated 12 October 2026 (source document not currently present in this repository); public regulatory sources listed in Appendix B; the product owner's comparison of Orvexa with Tally and Zoho Books (v4.0) |
 
 **How to read this document.** Every requirement is labelled with a priority (P0 = required for the first paid release of its phase, P1 = next, P2 = later). Statements about regulators are marked **Verified** (confirmed from a cited source), **To verify** (believed correct but not confirmed), or **Unknown**. Nothing marked "To verify" or "Unknown" should be committed to externally until it has been confirmed.
 
@@ -17,7 +17,7 @@
 
 ## 1. Executive summary
 
-Taxflow.AI is an **AI filing agent with a mandatory human approval step**. A user (a chartered accountant, a firm, or an individual taxpayer) gives the agent a task in plain language, for example *"Generate GSTR-3B for Iyer & Sons for August"* or *"File my income tax return."* The agent:
+Orvexa is an **AI filing agent with a mandatory human approval step**. A user (a chartered accountant, a firm, or an individual taxpayer) gives the agent a task in plain language, for example *"Generate GSTR-3B for Iyer & Sons for August"* or *"File my income tax return."* The agent:
 
 1. shows a **step-by-step plan** before it starts,
 2. executes the plan while the user **watches it live**,
@@ -28,8 +28,8 @@ Taxflow.AI is an **AI filing agent with a mandatory human approval step**. A use
 
 The product has one engine and two editions:
 
-- **Taxflow for Practices** — for CAs, tax consultants and accounting teams working for many clients. This is the product demonstrated in the current demo and codebase.
-- **Taxflow Personal** — for ordinary individuals who want to say "file my return" or "prepare my return" without any accounting knowledge.
+- **Orvexa for Practices** — for CAs, tax consultants and accounting teams working for many clients. This is the product demonstrated in the current demo and codebase.
+- **Orvexa Personal** — for ordinary individuals who want to say "file my return" or "prepare my return" without any accounting knowledge.
 
 The product's promise is not "AI files your taxes." It is: **the AI does the work, a person is shown exactly what was done and why, and nothing is final until that person approves it.**
 
@@ -50,16 +50,16 @@ The product's promise is not "AI files your taxes." It is: **the AI does the wor
 
 | Topic | v2.0 | v3.0 |
 |---|---|---|
-| Ledger software | Listed as a non-goal: "Replacing the firm's ledger (Tally, Zoho Books and similar). Taxflow exports to them." | No longer a non-goal. Taxflow may replace such tools in the future. This is not planned for any current phase; export to them remains the current approach (Section 7.7). |
+| Ledger software | Listed as a non-goal: "Replacing the firm's ledger (Tally, Zoho Books and similar). Orvexa exports to them." | No longer a non-goal. Orvexa may replace such tools in the future. This is not planned for any current phase; export to them remains the current approach (Section 7.7). |
 | Submission | Submission through an authorised channel in scope from Phase 3, described mainly for India. | Submission is decided **country by country and filing by filing**, by whether the government provides an API or other authorised channel for that filing. Where it does, the agent can submit after human approval. Where it does not, the agent prepares the files and does not submit (Sections 5.4 and 8.3). |
 
 ### Changes in v4.0 (14 October 2026)
 
 | Topic | v3.0 | v4.0 |
 |---|---|---|
-| Ledger software | Taxflow "may in future" replace Tally, Zoho Books and similar tools. Not planned for any current phase. | **Planned.** Taxflow builds its own books, inventory, banking, e-invoicing, payroll, roles, reporting and platform capabilities in Phases 6 to 9 (Sections 7.8 to 7.16, Section 15). Export to Tally and Zoho Books continues so firms can migrate gradually. |
+| Ledger software | Orvexa "may in future" replace Tally, Zoho Books and similar tools. Not planned for any current phase. | **Planned.** Orvexa builds its own books, inventory, banking, e-invoicing, payroll, roles, reporting and platform capabilities in Phases 6 to 9 (Sections 7.8 to 7.16, Section 15). Export to Tally and Zoho Books continues so firms can migrate gradually. |
 | Capability gaps versus Tally and Zoho Books | Eight gaps identified, handled by export or left to the ledger. | Each gap becomes a requirement with a phase, a safety rule and a measurable target (Appendix D). |
-| Design target | Not stated. | On every capability, Taxflow is designed to match the accuracy of Tally and Zoho Books and to exceed them on source-document traceability, review gates, automation of data entry and safety of posting. This is a target to be proven by the measures in Section 16, not a claim about the product today. |
+| Design target | Not stated. | On every capability, Orvexa is designed to match the accuracy of Tally and Zoho Books and to exceed them on source-document traceability, review gates, automation of data entry and safety of posting. This is a target to be proven by the measures in Section 16, not a claim about the product today. |
 | Product structure | Nine pages and the right-hand assistant. | The same nine pages plus a **Books** group of pages (Section 6.4). The shell, navigation style and principles do not change. |
 | Release plan | Phases 0 to 5. | Phases 0 to 5 unchanged; Phases 6 to 9 added (Section 15). |
 | Open decisions | Seven. | Items 8 to 13 added (Section 14). |
@@ -69,7 +69,7 @@ The product's promise is not "AI files your taxes." It is: **the AI does the wor
 ## 3. Vision, goals and principles
 
 ### 3.1 Vision (3 years)
-Anyone, from a one-person practice to a person filing their first return, can open Taxflow, say what they need, watch it done correctly and approve the result in minutes, without learning tax software.
+Anyone, from a one-person practice to a person filing their first return, can open Orvexa, say what they need, watch it done correctly and approve the result in minutes, without learning tax software.
 
 ### 3.2 Goals
 1. Produce **filing-ready files** for every form a CA routinely prepares, in the format the relevant portal accepts.
@@ -77,14 +77,14 @@ Anyone, from a one-person practice to a person filing their first return, can op
 3. Remove repetitive collection, reading, checking and file-building work from CA practices.
 4. Make tax preparation usable by a non-expert individual.
 5. Keep every number traceable to its source document and every action traceable to a person and a time.
-6. Provide, in phases, the books, inventory, banking, e-invoicing, payroll, access-control, reporting and platform capabilities that firms use Tally and Zoho Books for, so that a firm can run its whole practice in Taxflow, to an accuracy and safety standard at least equal to those products and with the traceability and review principles of this document applied to every entry.
+6. Provide, in phases, the books, inventory, banking, e-invoicing, payroll, access-control, reporting and platform capabilities that firms use Tally and Zoho Books for, so that a firm can run its whole practice in Orvexa, to an accuracy and safety standard at least equal to those products and with the traceability and review principles of this document applied to every entry.
 
 ### 3.3 Non-goals
 - Autonomous filing: the agent never submits, signs or pays anything without a recorded human approval.
 - Giving tax or legal advice that a professional is accountable for. In the CA edition the CA remains the responsible professional.
 - Using customer documents to train models.
 
-**Not a non-goal:** Taxflow replaces ledger software such as Tally and Zoho Books over time. From v4.0 this is a planned goal delivered in Phases 6 to 9 (Sections 7.8 to 7.16, Appendix D). Until those phases ship, Taxflow exports to them (Section 7.7).
+**Not a non-goal:** Orvexa replaces ledger software such as Tally and Zoho Books over time. From v4.0 this is a planned goal delivered in Phases 6 to 9 (Sections 7.8 to 7.16, Appendix D). Until those phases ship, Orvexa exports to them (Section 7.7).
 
 ### 3.4 Product principles
 1. **Plan first, show everything.** The agent states its plan before acting and narrates each step as it runs.
@@ -99,7 +99,7 @@ Anyone, from a one-person practice to a person filing their first return, can op
 
 ## 4. Users
 
-| Persona | Edition | Goal | What they need from Taxflow |
+| Persona | Edition | Goal | What they need from Orvexa |
 |---|---|---|---|
 | **Practice owner / partner** | Practices | Serve more clients without more headcount; never miss a deadline | Firm-wide view of who is behind; trustworthy automation; audit trail |
 | **Senior accountant** | Practices | Review and advise, not type | A fast review queue; side-by-side comparison; reliable generated files |
@@ -171,12 +171,12 @@ Each filing type in each country is assigned the highest level it supports. Whet
 
 | Level | Name | Behaviour | Typical requirement |
 |---|---|---|---|
-| **L0** | Prepare | The agent builds the filing files and worksheets. The user or CA uploads or types them into the portal. | None beyond Taxflow itself. |
-| **L1** | Guided submission | L0, plus a step-by-step checklist with the exact values to enter at each portal screen, and verification that the final acknowledgement matches. | None beyond Taxflow itself. |
-| **L2** | Authorised submission | After final approval, Taxflow transmits the return to the portal through an **officially authorised channel**, then reports the portal's response. | A government API or other authorised channel for that filing in that country, plus regulatory registration or a licensed partner (Section 8.3). |
+| **L0** | Prepare | The agent builds the filing files and worksheets. The user or CA uploads or types them into the portal. | None beyond Orvexa itself. |
+| **L1** | Guided submission | L0, plus a step-by-step checklist with the exact values to enter at each portal screen, and verification that the final acknowledgement matches. | None beyond Orvexa itself. |
+| **L2** | Authorised submission | After final approval, Orvexa transmits the return to the portal through an **officially authorised channel**, then reports the portal's response. | A government API or other authorised channel for that filing in that country, plus regulatory registration or a licensed partner (Section 8.3). |
 | **L3** | Autonomous filing | The agent files without a human approving. | **Not supported.** |
 
-Credentials and one-time passwords belong to the taxpayer or the CA. Taxflow does not store portal passwords and does not attempt to bypass any authentication step.
+Credentials and one-time passwords belong to the taxpayer or the CA. Orvexa does not store portal passwords and does not attempt to bypass any authentication step.
 
 ---
 
@@ -188,7 +188,7 @@ The layout, navigation and visual language of the current demo are retained. The
 - **Workspace:** Dashboard
 - **Automation:** Invoice extraction, WhatsApp, Client folders, Deadlines, File generator
 - **Practice:** Clients, Billing & fees, Settings
-- **Right panel:** Taxflow Assistant (becomes the live agent view)
+- **Right panel:** Orvexa Assistant (becomes the live agent view)
 
 ### 6.2 Page requirements
 
@@ -205,7 +205,7 @@ The layout, navigation and visual language of the current demo are retained. The
 | **Settings** | Integrations, automation rules, security and audit | Add approval policies, run history, role permissions, credit controls and the audit log export | P0 |
 | **Assistant (right panel)** | Answers questions, opens pages | Hosts the live agent view (Section 5.2). Natural-language requests create Agent Runs | P0 |
 
-### 6.3 Taxflow Personal on the same shell
+### 6.3 Orvexa Personal on the same shell
 The Personal edition uses the same pages in a simplified mode, so the product is learned once:
 
 - The person is their own single client; family members can be added as additional clients.
@@ -228,7 +228,7 @@ The nine pages and their layout are unchanged. A fourth navigation group, **Book
 | **E-invoicing** | Invoice and e-way bill generation, registration status and errors | 7.11 | 8 | P1 |
 | **Payroll** | Employees, salary runs, payslips, statutory deductions and returns | 7.12 | 8 | P1 |
 
-- In **Taxflow Personal** the Books group is hidden by default (Section 6.3), except a simple income and expense view if the person turns it on.
+- In **Orvexa Personal** the Books group is hidden by default (Section 6.3), except a simple income and expense view if the person turns it on.
 - Every Books page opens the right-hand assistant with page-specific prompts, for example "Book this month's purchase invoices" or "Reconcile the HDFC account for August".
 
 ---
@@ -272,12 +272,12 @@ The nine pages and their layout are unchanged. A fourth navigation group, **Book
 
 ### 7.7 Integrations (P1)
 - Ledger export: Tally voucher XML, Zoho Books, Excel and CSV (present as toggles in the demo's Settings).
-- Taxflow replaces ledger software such as Tally and Zoho Books over time (Sections 7.8 to 7.16). Export to them stays supported after the replacement modules ship, so firms can migrate gradually or run both.
+- Orvexa replaces ledger software such as Tally and Zoho Books over time (Sections 7.8 to 7.16). Export to them stays supported after the replacement modules ship, so firms can migrate gradually or run both.
 - Import from Tally (XML, Excel) and Zoho Books (export files or API) for migration, with the checks in Section 7.8, item 7.
 - Portal-format export for each supported filing (Section 8).
 
 ### 7.8 Accounting engine and books (P1, Phase 6)
-Taxflow's own double-entry books, built on the same principles as the rest of the product: every entry has a source, every posting passes a review gate, and every figure is computed by a deterministic engine.
+Orvexa's own double-entry books, built on the same principles as the rest of the product: every entry has a source, every posting passes a review gate, and every figure is computed by a deterministic engine.
 
 1. **Chart of accounts.** Templates per jurisdiction, editable per client. Groups, ledgers, cost centres and tax ledgers (GST, VAT) are supported.
 2. **Double entry enforced.** Voucher types: sales, purchase, receipt, payment, journal, contra, debit note, credit note. A voucher whose debits and credits differ cannot be saved. The rule is enforced in the engine and again in the database. (P0 within this module)
@@ -286,7 +286,7 @@ Taxflow's own double-entry books, built on the same principles as the rest of th
 5. **Multi-currency, multi-entity, configurable financial years** per jurisdiction, so that the books work outside India.
 6. **Reports produced by the engine only.** Trial balance, profit and loss, balance sheet, cash flow, day book, ledger and group summaries, aged receivables and payables, GST/VAT ledgers and summaries. Every figure drills down from the report to the vouchers and from the voucher to the original document. Presentation formats required by each jurisdiction's accounting standards are to be confirmed with a professional per country (To verify).
 7. **Migration in, with a parity check.** Masters, opening balances and vouchers are imported from Tally and Zoho Books. After import, the trial balance is compared with the source system's trial balance for the same date. The migration is not finalised until they match exactly, and every difference is listed by ledger. (P0 within this module)
-8. **Where Taxflow is designed to be stronger than a manual ledger:** vouchers for a whole month are proposed from approved documents instead of being typed; the same client's past mappings are reused and shown for confirmation; duplicates, wrong tax IDs and arithmetic errors are flagged before posting; the books feed the filing engines directly (Section 7.13).
+8. **Where Orvexa is designed to be stronger than a manual ledger:** vouchers for a whole month are proposed from approved documents instead of being typed; the same client's past mappings are reused and shown for confirmation; duplicates, wrong tax IDs and arithmetic errors are flagged before posting; the books feed the filing engines directly (Section 7.13).
 
 ### 7.9 Inventory (P1, Phase 7)
 - Items with units, HSN/SAC or the local classification code (format-validated), tax rates and opening stock.
@@ -300,12 +300,12 @@ Taxflow's own double-entry books, built on the same principles as the rest of th
 - **Statement import (P1):** PDF, Excel, CSV and image statements are read as documents (Section 7.1) and become bank transactions only after review.
 - **Reconciliation engine:** a deterministic matcher pairs bank lines with vouchers by amount, date window, reference and party. Ambiguous items are proposed by the AI with reasons and always confirmed by a human. Unmatched items are listed with suggested vouchers. Reconciliation statements are produced for any date.
 - **Live bank feeds (P2):** read-only, consent-based access through a regulated route such as an account-aggregator framework or a licensed aggregator or the bank's own API. Which routes exist, their cost and their coverage by bank and country are **Unknown (to verify)** and are open decision 10 (Section 14). Until confirmed, statement import is the supported path.
-- Taxflow does not store bank passwords and does not initiate payments in this release. Payment initiation, if ever added, is a separate L2-style feature with its own approval and regulatory review.
+- Orvexa does not store bank passwords and does not initiate payments in this release. Payment initiation, if ever added, is a separate L2-style feature with its own approval and regulatory review.
 
 ### 7.11 E-invoicing and e-way bills (P1, Phase 8)
-- Taxflow generates invoice and e-way bill data in the government's prescribed schema and validates it before it is offered (Section 7.3).
+- Orvexa generates invoice and e-way bill data in the government's prescribed schema and validates it before it is offered (Section 7.3).
 - Registration of an e-invoice with the government system (in India, the Invoice Registration Portal, producing the invoice reference number) and e-way bill generation are submissions. They follow Sections 5.4 and 8.3: they are performed only where an authorised API or channel exists for that filing, only through that channel, and only after a separate human approval.
-- Access route, eligibility thresholds and cost for India are **To verify** (Section 8.5). Where no channel is confirmed for a country, Taxflow prepares the data and the user submits it (L0/L1).
+- Access route, eligibility thresholds and cost for India are **To verify** (Section 8.5). Where no channel is confirmed for a country, Orvexa prepares the data and the user submits it (L0/L1).
 - Returned reference numbers, QR codes, acknowledgements and errors are stored against the voucher. A voucher with a registered e-invoice is locked against edits that would invalidate it; cancellation follows the rules and time limits of the relevant authority.
 
 ### 7.12 Payroll and statutory compliance (P1, Phase 8)
@@ -336,7 +336,7 @@ Taxflow's own double-entry books, built on the same principles as the rest of th
 
 ### 7.16 Safety rules for the books modules (P0 for every module above)
 1. **Integrity invariants are tests, not hopes.** The trial balance always balances; every posted voucher balances; stock quantities agree with the stock ledger; bank reconciliation differences equal listed unreconciled items. These are checked continuously and in the test suite, and a failure stops posting.
-2. **Parity tests against Tally and Zoho Books.** Before each module's release, a set of real and synthetic datasets is run through Taxflow and through Tally and Zoho Books, and the trial balance, profit and loss, balance sheet, stock valuation and statutory totals must match. Differences are investigated and recorded.
+2. **Parity tests against Tally and Zoho Books.** Before each module's release, a set of real and synthetic datasets is run through Orvexa and through Tally and Zoho Books, and the trial balance, profit and loss, balance sheet, stock valuation and statutory totals must match. Differences are investigated and recorded.
 3. **No silent posting, no silent changes.** Nothing is posted, reversed, locked or unlocked without a recorded actor, time and reason.
 4. **Idempotent operations.** Importing, exporting, posting or submitting the same item twice cannot create two results.
 5. **Dry run before commit.** Migrations and bulk imports run first in a preview that shows what would be created, changed or rejected.
@@ -398,24 +398,24 @@ Submission is decided **country by country and filing by filing**. The agent sub
 **India — Income Tax Returns.** Third-party software can file returns on a taxpayer's behalf only as an **e-Return Intermediary (ERI)**.
 - **Verified:** an ERI is "authorized by the Income Tax Department to file ITR on your behalf." Eligible applicants include chartered accountants, firms, companies and individuals; only resident applicants may register. Three registration types exist; **Type 2 is "own software application for taxpayers to file ITRs"** and requires the prescribed computing infrastructure and a due-diligence certificate from a certified ISA or CISA professional. A Class II or III digital signature certificate is required. The registration fee is ₹4,000 plus 18% GST (₹4,720). Registered ERIs must retain filing data for at least one year after the assessment year ends and must protect client privacy, and their duties include confirming that the taxpayer has verified the ITR and providing the acknowledgement.
 - **To verify directly with the Income Tax Department and Protean before applying:** current infrastructure requirements (one source lists specifications that appear dated), the current approval timeline, and any additional requirements for software that files for many taxpayers.
-- **Implication:** Taxflow either registers as a Type 2 ERI or partners with an existing ERI. Either way, the **taxpayer must still verify the return**, so the product's flow must include that step.
+- **Implication:** Orvexa either registers as a Type 2 ERI or partners with an existing ERI. Either way, the **taxpayer must still verify the return**, so the product's flow must include that step.
 
 **India — GST.** Software reaches the GST system through a **GST Suvidha Provider (GSP)**.
 - **Verified:** an Application Service Provider (ASP) "cannot reach the GST System directly" and "must connect through a GSP." A GSP is approved by GSTN. The taxpayer authorises a GSP–ASP pair on the GST portal and approves access by OTP; the access token is valid for the duration the taxpayer chooses (the portal's API-access settings allow sessions from six hours up to 30 days). The available API functions include return filing for GSTR-1 through GSTR-9.
 - **Unknown (to verify):** the exact steps for the final "file" action, including whether an EVC or DSC is required at that step, and the contractual terms of GSP partners.
-- **Implication:** Taxflow acts as an ASP and integrates with an established GSP rather than becoming one.
+- **Implication:** Orvexa acts as an ASP and integrates with an established GSP rather than becoming one.
 
 **UAE (VAT) and UK (VAT).**
 - **Unknown (to verify):** whether the UAE Federal Tax Authority offers an authorised programmatic filing channel for third-party software; the UK's HMRC Making Tax Digital programme for VAT does offer API-based submission by recognised software, but the registration steps and requirements have not been confirmed for this document.
 - Until confirmed, both are planned at L0/L1.
 
-**Browser automation of portals.** Operating a government portal by controlling a browser with the user's credentials is **not** a planned submission method. No authoritative source on portal terms of use was reviewed for this document, so it is treated as a legal and security risk until a lawyer says otherwise. L2 uses official channels only. Where a country provides no API or other authorised channel for a filing, Taxflow does not submit it; it prepares the files for the user or CA to submit.
+**Browser automation of portals.** Operating a government portal by controlling a browser with the user's credentials is **not** a planned submission method. No authoritative source on portal terms of use was reviewed for this document, so it is treated as a legal and security risk until a lawyer says otherwise. L2 uses official channels only. Where a country provides no API or other authorised channel for a filing, Orvexa does not submit it; it prepares the files for the user or CA to submit.
 
 ### 8.4 Taxpayer-side steps that cannot be removed
 Authentication, OTP entry, digital signature use and the taxpayer's own verification of a filed return remain with the taxpayer or the responsible CA. The product's job is to make these steps short and clearly explained, not to remove them.
 
 ### 8.5 Government channels for the v4.0 modules
-The rule of Section 8.3 applies unchanged: Taxflow submits only where a government API or other authorised channel exists for that filing in that country, and only after a separate human approval. Where it does not, the agent prepares the data and the user or CA submits it.
+The rule of Section 8.3 applies unchanged: Orvexa submits only where a government API or other authorised channel exists for that filing in that country, and only after a separate human approval. Where it does not, the agent prepares the data and the user or CA submits it.
 
 | Country | Filing or action | Government API or authorised channel | Status of this statement | Planned level |
 |---|---|---|---|---|
@@ -510,13 +510,13 @@ Capabilities present in the demo but not implemented in the product today: the l
 | # | Decision | Why it matters | Needed by |
 |---|---|---|---|
 | 1 | Where client files live: local vault only, cloud inbox that syncs to the vault, or cloud storage | Determines WhatsApp intake, the Personal edition and the security model | Before Phase 1 build |
-| 2 | ERI route: register Taxflow as a Type 2 ERI, or partner with an existing ERI | Determines timeline, cost and liability for India ITR submission | Before Phase 3 |
+| 2 | ERI route: register Orvexa as a Type 2 ERI, or partner with an existing ERI | Determines timeline, cost and liability for India ITR submission | Before Phase 3 |
 | 3 | Personal edition platform: Windows desktop, web, mobile, or a combination | Determines storage, onboarding and distribution | Before Phase 4 |
 | 4 | GSP partner for GST submission | Required for any GST L2 | Before Phase 3 |
 | 5 | Liability and terms for submitted filings | Needed for any L2 | Before Phase 3 |
 | 6 | Who qualifies as the "reviewer" in the Personal edition (the individual, or an optional professional reviewer service) | Affects trust and potential revenue | Before Phase 4 |
 | 7 | Second country: UAE or UK first, once portal channels are confirmed | Determines Phase 5 scope | Before Phase 5 |
-| 8 | Books scope and storage: Taxflow's own ledger for firms' client books, the firm's own books, or both first | Determines Phase 6 size and data model | Before Phase 6 |
+| 8 | Books scope and storage: Orvexa's own ledger for firms' client books, the firm's own books, or both first | Determines Phase 6 size and data model | Before Phase 6 |
 | 9 | Accounting standards and presentation formats for the first countries, confirmed by professionals | Reports must meet local rules | Before Phase 6 |
 | 10 | Bank data route: statement import only, or a regulated aggregator or bank APIs | Determines feed coverage, cost and consent design | Before Phase 7 |
 | 11 | E-invoice and e-way bill access route (direct, or through a GSP partner) | Required for any L2 e-invoicing | Before Phase 8 |
@@ -533,9 +533,9 @@ Capabilities present in the demo but not implemented in the product today: the l
 | **1. CA edition, India, L0** | Agent runs with plan, live view, review gates and final approval; validated files for GSTR-1, GSTR-3B, GSTR-2B reconciliation, ITR computation, TDS 26Q, Tally import and registers; WhatsApp intake; credits | Design-partner firms complete real filing periods end to end, with zero unreviewed values used |
 | **2. L1 guided submission** | Portal checklists with exact values and acknowledgement matching | Firms report portal entry time reduced |
 | **3. L2 India** | GST via GSP partner; ITR via ERI route | Registered or partnered; first authorised submissions with approval and OTP/DSC flows |
-| **4. Taxflow Personal** | Simplified shell, plain-language review, individual ITR | Individuals complete a return without professional help in usability tests |
+| **4. Orvexa Personal** | Simplified shell, plain-language review, individual ITR | Individuals complete a return without professional help in usability tests |
 | **5. Second country** | UAE or UK VAT at the highest confirmed level | Channel confirmed; local rules engine verified by a local professional |
-| **6. Books** | Accounting engine, reports, migration from Tally and Zoho Books with parity check, maker-checker and custom roles, filing from the ledger (Sections 7.8, 7.13, 7.14) | Design-partner firms close a real month in Taxflow with trial balance parity against their previous software and zero unreviewed postings |
+| **6. Books** | Accounting engine, reports, migration from Tally and Zoho Books with parity check, maker-checker and custom roles, filing from the ledger (Sections 7.8, 7.13, 7.14) | Design-partner firms close a real month in Orvexa with trial balance parity against their previous software and zero unreviewed postings |
 | **7. Inventory and banking** | Items, batches, stock ledger and valuation; statement import and reconciliation; bank feeds if confirmed (Sections 7.9, 7.10) | Stock and bank reconciliation parity on real datasets; reconciliation time reduced for design-partner firms |
 | **8. E-invoicing, e-way bills and payroll** | Invoice and e-way bill generation and, where a channel is confirmed, submission; payroll and statutory files (Sections 7.11, 7.12, 8.5) | Registered or partnered where required; payroll parity on real datasets; first authorised e-invoice submissions with approval |
 | **9. Platform** | Web and mobile access, saved and scheduled reports, public API, marketplace (Section 7.15) | Firms can run a full month from a browser and a phone; first reviewed third-party integrations listed |
@@ -595,7 +595,7 @@ Capabilities present in the demo but not implemented in the product today: the l
 | **Voucher** | A single accounting entry (sale, purchase, receipt, payment, journal, contra, debit or credit note) |
 | **Chart of accounts** | The structured list of ledgers and groups in which a client's transactions are recorded |
 | **Trial balance** | A list of all ledger balances whose debit total and credit total must be equal |
-| **Parity test** | A test that runs the same data through Taxflow and through Tally or Zoho Books and requires identical results |
+| **Parity test** | A test that runs the same data through Orvexa and through Tally or Zoho Books and requires identical results |
 | **Maker-checker** | A rule that the person who prepares an item cannot be the person who approves it |
 | **IRN / IRP** | Invoice Reference Number / Invoice Registration Portal, the Indian government system that registers e-invoices |
 | **Godown** | A storage location for stock |
@@ -680,9 +680,9 @@ Verified statements in Section 8.3 are taken from these pages. They are secondar
 
 ## Appendix D. Tally and Zoho Books capability map (v4.0)
 
-This table lists what Tally and Zoho Books offer (as described on the vendors' pages), what Taxflow does today, and the requirement that closes each gap. "Designed advantage" is where Taxflow's principles are expected to make the capability better; each is a target to be proven by Section 16, not a present fact.
+This table lists what Tally and Zoho Books offer (as described on the vendors' pages), what Orvexa does today, and the requirement that closes each gap. "Designed advantage" is where Orvexa's principles are expected to make the capability better; each is a target to be proven by Section 16, not a present fact.
 
-| Capability | Taxflow today | v4.0 requirement | Designed advantage | Section | Phase |
+| Capability | Orvexa today | v4.0 requirement | Designed advantage | Section | Phase |
 |---|---|---|---|---|---|
 | Double-entry ledgers, trial balance, profit and loss, balance sheet | None; stores invoices, not ledgers | Accounting engine, enforced double entry, engine-produced reports | Vouchers proposed from approved documents instead of typed; every figure drills to the source document | 7.8 | 6 |
 | Inventory (stock, batches, locations) | None | Items, batches, locations, stock ledger, valuation | Item lines read from invoices and matched to items for approval | 7.9 | 7 |

@@ -257,7 +257,7 @@ function generateComputationSheet(client, docs, ay) {
   const lines = [
     `TAX COMPUTATION SHEET — ${client.name} (PAN: ${client.pan || 'N/A'})`,
     `Assessment Year: ${ay}`,
-    `Prepared by TaxFlow AI — ${new Date().toLocaleDateString('en-IN')}`,
+    `Prepared by Orvexa — ${new Date().toLocaleDateString('en-IN')}`,
     `${'─'.repeat(60)}`,
     `INCOME DETAILS`,
     `  Gross Salary / Income:        ${amount(form16.gross_salary)}`,

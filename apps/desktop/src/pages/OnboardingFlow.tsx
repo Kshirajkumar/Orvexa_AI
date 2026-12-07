@@ -1,5 +1,5 @@
 /**
- * Orvexa AI — Onboarding Flow
+ * Orvexa — Onboarding Flow
  *
  * A premium onboarding shown to every new user
  * after their first login, until onboardingComplete = true.
@@ -103,7 +103,7 @@ export function OnboardingFlow() {
           <div className="ob-body">
             <div className="ob-welcome-kicker"><span className="ob-kicker-dot" /> Workspace setup <span>Private by design</span></div>
             <h1 className="ob-title">Set Up Your Practice</h1>
-            <p className="ob-subtitle">Let's configure your personal CA workspace and add your first clients so Orvexa AI is ready to go from day one.</p>
+            <p className="ob-subtitle">Let's configure your personal CA workspace and add your first clients so Orvexa is ready to go from day one.</p>
 
             <div className="ob-setup-rail" aria-label="Onboarding stages">
               <div className="is-active"><b>01</b><span>Your practice</span></div>

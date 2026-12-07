@@ -1,8 +1,8 @@
-# Taxflow.AI
+# Orvexa
 
-**AI-powered practice automation for Chartered Accountants and accounting firms.**
+**AI-assisted practice workflow software for Chartered Accountants and accounting firms.**
 
-TaxFlow.AI is a Tauri desktop app backed by an Express API and Supabase. It supports client and document management, secure client-portal uploads, AI-assisted extraction with accountant review, Telegram messaging and reminders, compliance tracking, and document versioning. TaxFlow is not yet a certified tax-filing or government-submission system; see the [PRD](docs/PRD.md) for the longer-term product vision.
+Orvexa is a Tauri desktop app backed by an Express API and Supabase. It supports client and document management, client-portal uploads, AI-assisted extraction with accountant review, Telegram messaging and reminders, compliance tracking, and document versioning. Orvexa is not a tax-filing or government-submission system; see the [PRD](docs/PRD.md) for the longer-term product vision.
 
 Client tax files, uploads, and generated documents are stored in the private Supabase Storage bucket (`taxflow-intake`). Supabase Database stores metadata and extracted results.
 
@@ -24,7 +24,9 @@ For the detailed, dated baseline, see [Product Status](docs/product-status.md). 
 
 ### Important product boundary
 
-TaxFlow.AI currently manages tax-practice work and prepares/reviews supporting documents. It does not yet generate official GSTR/ITR filing artifacts, submit returns to government portals, provide a complete accounting ledger, or replace Tally/Zoho Books. Those are roadmap capabilities, not current claims.
+Orvexa currently manages tax-practice work and prepares/reviews supporting documents. It does not generate official GSTR/ITR filing artifacts, submit returns to government portals, provide a complete accounting ledger, or replace Tally/Zoho Books. Those are roadmap capabilities, not current claims.
+
+Legacy identifiers such as the `taxflow-intake` storage bucket and `com.taxflow.ai` bundle ID remain for compatibility; they are not the customer-facing product name.
 
 ---
 
@@ -192,4 +194,4 @@ The detailed status classification is maintained in [docs/product-status.md](doc
 
 ---
 
-**Taxflow.AI**: Automating the administrative friction so Chartered Accountants can focus on advisory.
+**Orvexa**: Reducing administrative friction so Chartered Accountants can focus on advisory.

@@ -519,7 +519,7 @@ function OpenRouterSettings() {
         if (!saved && isUsingLocalOpenRouterKey()) {
           setUsingLocalOpenRouterKey(false);
           setUseLocalKey(false);
-          setError('The saved OpenRouter key is unavailable. The app has switched back to the Orvexa AI service.');
+          setError('The saved OpenRouter key is unavailable. The app has switched back to the Orvexa service.');
         }
       })
       .catch(loadError => {
@@ -608,7 +608,7 @@ function OpenRouterSettings() {
       setUseLocalKey(next);
       setNotice(next
         ? 'Notice responses will use your saved OpenRouter key. Document extraction always uses the secure backend pipeline.'
-        : 'Notice responses will use the Orvexa AI service. Chat still uses a saved device key automatically.');
+        : 'Notice responses will use the Orvexa service. Chat still uses a saved device key automatically.');
     } catch (settingError) {
       setError(settingError instanceof Error ? settingError.message : 'Could not update the AI provider setting.');
     }

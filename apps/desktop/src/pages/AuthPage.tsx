@@ -8,94 +8,50 @@ import '../styles/forgot-password.css';
 import { useDispatch } from '../state/store';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 
-interface PainPoint {
+interface WorkflowSlide {
   id: number;
   tag: string;
   category: string;
   problem: string;
   solution: string;
   description: string;
-  metric: string;
+  supportingPoint: string;
   icon: string;
 }
 
-const PAIN_POINTS: PainPoint[] = [
+const WORKFLOW_SLIDES: WorkflowSlide[] = [
   {
     id: 1,
-    tag: 'PAIN POINT 01 OF 07',
-    category: 'GST Compliance & ITC Reconciliation',
-    problem: 'The GSTR-2B vs Purchase Register Mismatch Nightmare',
-    solution: 'AI-Powered Dual-Stream Reconciliation & Fraud Shield',
+    tag: 'WORKFLOW 01 OF 03',
+    category: 'Client document intake',
+    problem: 'Collect supported files from invited clients',
+    solution: 'Invitation-only client portal',
     description:
-      'Cross-references thousands of purchase invoices with GSTN data in under 4 seconds. Instantly detects vendor invoice omissions, Section 17(5) blocked credits, and shields your clients from devastating Section 73 & 74 demand notices.',
-    metric: '99.4% Match Accuracy • 18+ Hours Saved Monthly per Client',
-    icon: 'shield',
-  },
-  {
-    id: 2,
-    tag: 'PAIN POINT 02 OF 07',
-    category: 'Client Document Collection',
-    problem: 'Endless WhatsApp & Email Document Chasing Chaos',
-    solution: 'Secure Client Portal & Cloud Intake',
-    description:
-      'Clients upload sensitive tax documents through their private Orvexa portal. Originals are stored in private Supabase Storage, while structured metadata and extracted fields remain in the database for staff review.',
-    metric: 'Private portal uploads • Reviewable extraction history',
+      'A practice can invite clients to share supported documents through its portal. Access is invitation-based; this is not a public file-upload service.',
+    supportingPoint: 'Practice invitations • Supported-file upload',
     icon: 'chat',
   },
   {
-    id: 3,
-    tag: 'PAIN POINT 03 OF 07',
-    category: 'Accounting & ERP Automation',
-    problem: 'Exhausting Manual Tally Re-entry & Clerical Typing Errors',
-    solution: 'Direct One-Click Tally Prime & ERP XML Voucher Pipeline',
+    id: 2,
+    tag: 'WORKFLOW 02 OF 03',
+    category: 'AI-assisted document preparation',
+    problem: 'Start invoice review with extracted fields',
+    solution: 'Optional invoice extraction',
     description:
-      'Eliminates tedious manual bookkeeping. Auto-maps extracted line items to your existing chart of accounts, verifies HSN/SAC tax rates, and pushes clean XML purchase vouchers in seconds with zero data entry errors.',
-    metric: '100% Tax Accuracy • 1-Click Batch Voucher Export',
+      'Orvexa can prepare selected invoice fields for staff review. Extraction may be incomplete or incorrect; check values against the source before use.',
+    supportingPoint: 'Optional extraction • Review before use',
     icon: 'spark',
   },
   {
-    id: 4,
-    tag: 'PAIN POINT 04 OF 07',
-    category: 'Direct Tax & Withholding',
-    problem: 'Section 194Q & 206C TDS/TCS Cumulative Turnover Slip-ups',
-    solution: 'Live ₹50L Threshold Monitor & Auto Form 26Q Schedules',
+    id: 3,
+    tag: 'WORKFLOW 03 OF 03',
+    category: 'Human review and correction',
+    problem: 'Keep decisions with the practice',
+    solution: 'Check and correct before approval',
     description:
-      'Never miss the ₹50 Lakh cumulative purchase threshold or 0.1% deduction triggers. Orvexa AI monitors vendor turnover in real time and automatically prepares quarterly 26Q & 27EQ schedules with automated challan linking.',
-    metric: '100% Threshold Compliance • Zero 201(1A) Interest Fines',
-    icon: 'rupee',
-  },
-  {
-    id: 5,
-    tag: 'PAIN POINT 05 OF 07',
-    category: 'Practice Workflow & Deadlines',
-    problem: 'Missed Filing Deadlines & Crippling Late Fees',
-    solution: 'Unified Master Compliance Kanban & Automated Escalation',
-    description:
-      'Track 200+ clients across GSTR-1, GSTR-3B, Advance Tax, and ROC filings on a high-visibility real-time Kanban board. Automatically dispatches polite WhatsApp nudges 7, 3, and 1 day prior to statutory cutoffs.',
-    metric: 'Zero Late Filing Penalties • 100% On-Time Track Record',
-    icon: 'cal',
-  },
-  {
-    id: 6,
-    tag: 'PAIN POINT 06 OF 07',
-    category: 'Scrutiny & Audit Defense',
-    problem: 'Scattered Audit Trails & Client Discrepancy Disputes',
-    solution: 'Tamper-Evident Local Audit Logs & 1-Click Defense Dossiers',
-    description:
-      'Maintain an immutable, timestamped record of every client submission, invoice OCR scan, and calculation. Generates Section 148 / 142(1) scrutiny response drafts with pre-indexed documentary exhibits in 1 click.',
-    metric: 'Instant Scrutiny Dossier • 100% Audit Readiness',
+      'Reviewers can inspect the original file, check and edit extracted values, read warnings, and approve the result after review.',
+    supportingPoint: 'Original file available • Corrections allowed',
     icon: 'folder',
-  },
-  {
-    id: 7,
-    tag: 'PAIN POINT 07 OF 07',
-    category: 'Practice Profitability & Cash Flow',
-    problem: 'Unbilled Advisory Hours & Chronic Client Payment Delays',
-    solution: 'Milestone-Linked Auto Invoicing & WhatsApp UPI Collect',
-    description:
-      'Automatically generates GST-compliant practice fee invoices the instant a return is filed. Sends automated WhatsApp reminders with dynamic UPI payment QR codes, slashing overdue receivables by 65%.',
-    metric: '3x Faster Fee Realization • Automated Practice Invoicing',
-    icon: 'users',
   },
 ];
 
@@ -175,7 +131,7 @@ export function AuthPage() {
   const [lockoutSeconds, setLockoutSeconds] = useState(0);
   const failedAttemptsRef = useRef(0);
 
-  const activePoint = PAIN_POINTS[currentSlide];
+  const activeWorkflow = WORKFLOW_SLIDES[currentSlide];
 
   // ─────────────────────────────────────────────────────────────
   // Typewriter Effect Logic for Left Showcase
@@ -188,9 +144,9 @@ export function AuthPage() {
     setTypingStage('problem');
     setProgressPercent(0);
 
-    const problemText = activePoint.problem;
-    const solutionText = activePoint.solution;
-    const descText = activePoint.description;
+    const problemText = activeWorkflow.problem;
+    const solutionText = activeWorkflow.solution;
+    const descText = activeWorkflow.description;
 
     let pIdx = 0;
     let sIdx = 0;
@@ -242,7 +198,7 @@ export function AuthPage() {
       isCancelled = true;
       clearInterval(pTimer);
     };
-  }, [currentSlide, activePoint]);
+  }, [currentSlide, activeWorkflow]);
 
   // ─────────────────────────────────────────────────────────────
   // 4.5s Dwell Countdown Bar & Next Slide Transition
@@ -259,7 +215,7 @@ export function AuthPage() {
         if (prev >= 100) {
           clearInterval(barTimer);
           // Advance to next slide smoothly
-          setCurrentSlide((cur) => (cur + 1) % PAIN_POINTS.length);
+          setCurrentSlide((cur) => (cur + 1) % WORKFLOW_SLIDES.length);
           return 0;
         }
         return prev + step;
@@ -628,16 +584,16 @@ export function AuthPage() {
             <div className="showcase-top-meta">
               <span className="showcase-tag-badge">
                 <span className="showcase-live-dot" aria-hidden="true" />
-                <Icon name={activePoint.icon} size={14} />
-                {activePoint.tag}
+                <Icon name={activeWorkflow.icon} size={14} />
+                {activeWorkflow.tag}
               </span>
-              <span className="showcase-cat-pill">{activePoint.category}</span>
+              <span className="showcase-cat-pill">{activeWorkflow.category}</span>
               {isPaused && <span className="showcase-paused-pill">Paused (Hover)</span>}
             </div>
 
             {/* Pain Point Heading with Typewriter Effect */}
             <div className="showcase-problem-block" key={`problem-${currentSlide}`}>
-              <span className="showcase-section-kicker">PROBLEM SOLVED</span>
+              <span className="showcase-section-kicker">PRACTICE WORKFLOW</span>
               <h2 className="showcase-heading">
                 {typedProblem}
                 {typingStage === 'problem' && <span className="typewriter-cursor">|</span>}
@@ -651,7 +607,7 @@ export function AuthPage() {
                   <Icon name="spark" size={16} />
                 </div>
                 <div>
-                          <span className="solution-kicker">ORVEXA AI INTELLIGENT FIX</span>
+                          <span className="solution-kicker">ORVEXA WORKFLOW</span>
                   <h3 className="solution-title">
                     {typedSolution}
                     {typingStage === 'solution' && <span className="typewriter-cursor">|</span>}
@@ -664,11 +620,11 @@ export function AuthPage() {
                 {typingStage === 'desc' && <span className="typewriter-cursor">|</span>}
               </p>
 
-              {/* Verified Impact Metric */}
+              {/* Current product capability */}
               <div className="solution-metric-row">
                 <span className="metric-pill">
                   <Icon name="check" size={13} />
-                  {activePoint.metric}
+                  {activeWorkflow.supportingPoint}
                 </span>
               </div>
             </div>
@@ -686,7 +642,7 @@ export function AuthPage() {
               <div className="showcase-nav-row">
                 {/* 7 Interactive Slide Dots */}
                 <div className="showcase-dots">
-                  {PAIN_POINTS.map((p, idx) => (
+                  {WORKFLOW_SLIDES.map((p, idx) => (
                     <button
                       key={p.id}
                       className={`showcase-dot ${idx === currentSlide ? 'active' : ''}`}
@@ -700,18 +656,18 @@ export function AuthPage() {
 
                 <div className="showcase-arrows">
                   <span className="showcase-counter">
-                    0{currentSlide + 1} <i>/</i> 0{PAIN_POINTS.length}
+                    0{currentSlide + 1} <i>/</i> 0{WORKFLOW_SLIDES.length}
                   </span>
                   <button
                     className="showcase-arrow-btn"
-                    onClick={() => setCurrentSlide((cur) => (cur - 1 + PAIN_POINTS.length) % PAIN_POINTS.length)}
+                    onClick={() => setCurrentSlide((cur) => (cur - 1 + WORKFLOW_SLIDES.length) % WORKFLOW_SLIDES.length)}
                     title="Previous pain point"
                   >
                     <svg width="14" height="14" viewBox="0 0 16 16"><path fill="currentColor" d="M10.5 3.5 6 8l4.5 4.5-.7.7L5 8l4.8-5.2z" /></svg>
                   </button>
                   <button
                     className="showcase-arrow-btn"
-                    onClick={() => setCurrentSlide((cur) => (cur + 1) % PAIN_POINTS.length)}
+                    onClick={() => setCurrentSlide((cur) => (cur + 1) % WORKFLOW_SLIDES.length)}
                     title="Next pain point"
                   >
                     <svg width="14" height="14" viewBox="0 0 16 16"><path fill="currentColor" d="m5.5 3.5 4.5 4.5-4.5 4.5.7.7L11 8 6.2 2.8z" /></svg>
@@ -1026,7 +982,7 @@ export function AuthPage() {
                           onChange={(e) => setSignupAgree(e.target.checked)}
                         />
                         <span>
-                          I agree to Orvexa AI’s <a href="https://getorvexa.in/terms" target="_blank" rel="noreferrer">Terms and Conditions</a> and <a href="https://getorvexa.in/privacy" target="_blank" rel="noreferrer">Privacy Policy</a>, including private cloud document storage.
+                          I agree to Orvexa’s <a href="https://getorvexa.in/terms" target="_blank" rel="noreferrer">Terms and Conditions</a> and <a href="https://getorvexa.in/privacy" target="_blank" rel="noreferrer">Privacy Policy</a>, including private cloud document storage.
                         </span>
                       </label>
                     </div>
@@ -1177,7 +1133,7 @@ export function AuthPage() {
             <div className="password-reset-handoff-orbit" aria-hidden="true"><Icon name="check" size={25} /></div>
             <span className="auth-modal-kicker">SECURE RECOVERY COMPLETE</span>
             <h3 id="password-reset-handoff-title">Your password was reset successfully</h3>
-                    <p>Your account is ready. Sign in to continue to your Orvexa AI workspace.</p>
+                    <p>Your account is ready. Sign in to continue to your Orvexa workspace.</p>
             <button type="button" className="auth-primary-btn" onClick={() => setPasswordResetHandoffOpen(false)}>
               Continue to login <span aria-hidden="true">→</span>
             </button>

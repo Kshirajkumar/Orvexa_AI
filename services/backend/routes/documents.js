@@ -891,7 +891,7 @@ router.post('/:id/verify', async (req, res) => {
           p_schema_version: envelope.schema_version,
           p_base_version: latestVersion?.version_number || null,
           p_changed_field_paths: changedFieldPaths,
-          p_note: typeof req.body.note === 'string' ? req.body.note.slice(0, 2000) : 'Reviewed in Orvexa AI',
+          p_note: typeof req.body.note === 'string' ? req.body.note.slice(0, 2000) : 'Reviewed in Orvexa',
         });
         if (versionError) {
           if (versionError.code === '40001') return res.status(409).json({ success: false, message: versionError.message });

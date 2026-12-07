@@ -1,16 +1,16 @@
-# TaxFlow.AI Product Status
+# Orvexa Product Status
 
 **Status date:** 22 November 2026
 **Evidence source:** current repository implementation, route modules, desktop pages, database migrations, and backend tests.
-**Purpose:** canonical description of what TaxFlow.AI does today, what is usable after configuration, and what is still being developed.
+**Purpose:** canonical description of what Orvexa does today, what is usable after configuration, and what is still being developed.
 
 This document describes the product that exists in this repository. It is not a production certification report and it does not prove that a particular Supabase project, deployment, provider account, webhook, or migration set is configured correctly.
 
 ## Product in one sentence
 
-TaxFlow.AI is a Tauri desktop practice-management application for tax professionals that combines client records, private document storage, AI-assisted document extraction, mandatory human review, compliance task tracking, document generation, client-portal uploads, and messaging integrations.
+Orvexa is a Tauri desktop practice-management application for tax professionals that combines client records, private document storage, AI-assisted document extraction, mandatory human review, compliance task tracking, document generation, client-portal uploads, and messaging integrations.
 
-TaxFlow.AI does **not** currently certify tax returns, replace a government filing portal, or submit tax filings to a government authority.
+Orvexa does **not** currently certify tax returns, replace a government filing portal, or submit tax filings to a government authority.
 
 ## Status legend
 
@@ -99,7 +99,7 @@ These are not complete product capabilities in the current repository:
 
 ## Explicit non-claims
 
-TaxFlow.AI should not currently be described as an automated tax-filing agent, a certified GSTR/ITR preparation or submission system, a replacement for Tally or Zoho Books, or a Telegram document-transfer service.
+Orvexa should not currently be described as an automated tax-filing agent, a certified GSTR/ITR preparation or submission system, a replacement for Tally or Zoho Books, or a Telegram document-transfer service.
 
 ## Verification commands
 

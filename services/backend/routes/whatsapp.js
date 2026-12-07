@@ -42,7 +42,7 @@ let fallbackMessages = [
   {
     id: 'msg-002',
     client_id: '11111111-1111-1111-1111-111111111111',
-    sender_phone: 'Orvexa Bot', sender_name: 'Orvexa AI Assistant',
+    sender_phone: 'Orvexa Bot', sender_name: 'Orvexa Assistant',
     direction: 'outbound', message_type: 'text',
     body: 'Please upload sensitive documents through your secure client portal.',
     status: 'sent', created_at: isoDateTimeOffset(-52, 2)
@@ -58,7 +58,7 @@ let fallbackMessages = [
   {
     id: 'msg-004',
     client_id: '22222222-2222-2222-2222-222222222222',
-    sender_phone: 'Orvexa Bot', sender_name: 'Orvexa AI Assistant',
+    sender_phone: 'Orvexa Bot', sender_name: 'Orvexa Assistant',
     direction: 'outbound', message_type: 'text',
     body: `📅 The due date for ITR-3 filing for AY ${ASSESSMENT_YEAR} is configured in the practice deadline. Please ensure all documents are submitted before the configured deadline. Need help?`,
     status: 'sent', created_at: isoDateTimeOffset(-51, 3)
@@ -245,7 +245,7 @@ router.post('/webhook', async (req, res) => {
                 await supabase.from('whatsapp_messages').insert([{
                   client_id: clientId,
                   sender_phone: 'Orvexa Bot',
-                  sender_name: 'Orvexa AI Assistant',
+                  sender_name: 'Orvexa Assistant',
                   direction: 'outbound',
                   message_type: 'text',
                   body: replyText,
