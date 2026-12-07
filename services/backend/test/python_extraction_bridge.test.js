@@ -3,8 +3,32 @@ const assert = require('node:assert/strict');
 const {
   buildIsolatedWorkerEnv,
   canonicalResultToExtractionPayload,
+  normalizeWorkerExecutionError,
   runPythonExtractionWorker,
 } = require('../lib/pythonExtractionBridge');
+
+test('missing Pillow is reported as an actionable non-retryable worker dependency error', () => {
+  const error = normalizeWorkerExecutionError({
+    message: 'Command failed',
+    stderr: "ModuleNotFoundError: No module named 'PIL'",
+  });
+
+  assert.equal(error.code, 'WORKER_DEPENDENCY_MISSING');
+  assert.equal(error.status, 503);
+  assert.match(error.message, /Pillow/);
+  assert.doesNotMatch(error.message, /Traceback|ModuleNotFoundError/);
+});
+
+test('worker failures do not expose command arguments or Python tracebacks to API callers', () => {
+  const error = normalizeWorkerExecutionError({
+    message: 'Command failed: python -m extraction_worker.cli --input /tmp/private.png',
+    stderr: 'Traceback (most recent call last): secret detail',
+  });
+
+  assert.equal(error.code, 'WORKER_EXECUTION_FAILED');
+  assert.equal(error.status, 502);
+  assert.doesNotMatch(error.message, /private\.png|Traceback|secret detail/);
+});
 
 test('buildIsolatedWorkerEnv strips Supabase, database, and AI secrets', () => {
   const prevUrl = process.env.SUPABASE_URL;

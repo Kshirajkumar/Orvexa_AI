@@ -59,6 +59,7 @@ interface QueueItem {
   assessmentYear?: string;
   status: QueueItemStatus;
   progress: number;
+  retryCount?: number;
   error?: string;
   pdfPasswordDraft?: string;
   message?: string;
@@ -82,6 +83,7 @@ const CATEGORIES = [
 const ALLOWED_EXTENSIONS = new Set(['pdf', 'png', 'jpg', 'jpeg', 'webp', 'json', 'csv', 'xls', 'xlsx']);
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const EXTRACTION_TIMEOUT_MS = 150_000;
+const MAX_EXTRACTION_RETRIES = 3;
 const MIME_TO_EXTENSION: Record<string, string> = {
   'application/pdf': '.pdf',
   'image/png': '.png',
@@ -92,6 +94,29 @@ const MIME_TO_EXTENSION: Record<string, string> = {
   'application/vnd.ms-excel': '.xls',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
 };
+
+function isRetryableExtractionError(error: unknown): boolean {
+  if (!(error instanceof ExtractionRequestError)) return false;
+  if (error.code === 'WORKER_DEPENDENCY_MISSING') return false;
+  return [429, 502, 503, 504].includes(error.status);
+}
+
+function waitForExtractionRetry(milliseconds: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+
+  return new Promise((resolve, reject) => {
+    const timeout = window.setTimeout(() => {
+      signal.removeEventListener('abort', abort);
+      resolve();
+    }, milliseconds);
+    const abort = () => {
+      window.clearTimeout(timeout);
+      signal.removeEventListener('abort', abort);
+      reject(signal.reason);
+    };
+    signal.addEventListener('abort', abort, { once: true });
+  });
+}
 
 function getFileExtensionWithDot(fileName: string): string {
   const lastDot = fileName.lastIndexOf('.');
@@ -467,7 +492,6 @@ export function ExtractPage() {
 
   useEffect(() => {
     if (restoredSessionRef.current) return;
-    restoredSessionRef.current = true;
     let active = true;
     fetchActiveExtractionReviewSession()
       .then(async (session) => {
@@ -587,7 +611,10 @@ export function ExtractPage() {
         if (active) setSessionPersistenceError(error?.message || 'The saved review session could not be restored.');
       })
       .finally(() => {
-        if (active) setSessionRestoreReady(true);
+        if (active) {
+          restoredSessionRef.current = true;
+          setSessionRestoreReady(true);
+        }
       });
     return () => {
       active = false;
@@ -790,6 +817,7 @@ export function ExtractPage() {
         }, EXTRACTION_TIMEOUT_MS);
 
         let currentDocId = nextItem.documentId || '';
+        let retryCount = 0;
 
         try {
           if (nextItem.source === 'upload') {
@@ -827,16 +855,38 @@ export function ExtractPage() {
           }
 
           await persistSessionItem(nextItem, 'extracting', currentDocId);
-          updateQueueItem(nextItem.id, { status: 'extracting', progress: nextItem.source === 'upload' ? 45 : 25 });
+          updateQueueItem(nextItem.id, {
+            status: 'extracting',
+            progress: nextItem.source === 'upload' ? 45 : 25,
+            message: undefined,
+          });
           const pdfPassword = nextItem.pdfPasswordDraft;
           if (pdfPassword) updateQueueItem(nextItem.id, { pdfPasswordDraft: undefined });
-          const result = await processDocumentExtraction(
-            currentDocId,
-            nextItem.category,
-            controller.signal,
-            nextItem.category === 'ITR1' || nextItem.category === 'ITR2' ? nextItem.assessmentYear : undefined,
-            pdfPassword,
-          );
+          let result;
+          while (true) {
+            try {
+              result = await processDocumentExtraction(
+                currentDocId,
+                nextItem.category,
+                controller.signal,
+                nextItem.category === 'ITR1' || nextItem.category === 'ITR2' ? nextItem.assessmentYear : undefined,
+                pdfPassword,
+              );
+              break;
+            } catch (extractionError) {
+              if (cancelRequested.current || controller.signal.aborted
+                || !isRetryableExtractionError(extractionError)
+                || retryCount >= MAX_EXTRACTION_RETRIES) {
+                throw extractionError;
+              }
+              retryCount += 1;
+              updateQueueItem(nextItem.id, {
+                retryCount,
+                message: `Retrying extraction (retry ${retryCount} of ${MAX_EXTRACTION_RETRIES})…`,
+              });
+              await waitForExtractionRetry(500 * (2 ** (retryCount - 1)), controller.signal);
+            }
+          }
 
           updateQueueItem(nextItem.id, { status: 'saving', progress: 92 });
           await new Promise((resolve) => window.setTimeout(resolve, 350));
@@ -874,7 +924,10 @@ export function ExtractPage() {
             reviewWarnings,
             reviewScore: typeof envelope?.overall_score?.review_score === 'number' ? envelope.overall_score.review_score : null,
             fieldEvidence,
-            message: doneMessage,
+            message: retryCount
+              ? `${doneMessage} Completed after ${retryCount} of ${MAX_EXTRACTION_RETRIES} retries.`
+              : doneMessage,
+            retryCount,
             documentId: currentDocId,
           });
           await persistSessionItem(nextItem, 'ready_for_review', currentDocId);
@@ -941,13 +994,18 @@ export function ExtractPage() {
             setConnectionState(navigator.onLine ? 'reconnecting' : 'offline');
           }
 
-          const statusMessage = timeoutReached.current
+          const retryMessage = retryCount >= MAX_EXTRACTION_RETRIES
+            ? `Retry limit reached (${retryCount}/${MAX_EXTRACTION_RETRIES}). `
+            : retryCount > 0
+              ? `Failed after ${retryCount} retries. `
+              : '';
+          const statusMessage = retryMessage + (timeoutReached.current
             ? `Timeout: processing took longer than ${Math.round(EXTRACTION_TIMEOUT_MS / 1000)} seconds. The original file is safe in private storage; retry when ready.`
             : /maintenance|temporarily unavailable|HTTP 503/i.test(detail)
               ? `Service temporarily unavailable. ${currentDocId ? 'Your original file is safe in private storage. ' : ''}Please retry shortly.`
               : currentDocId && nextItem.source === 'upload'
                 ? `Saved to cloud, but extraction did not finish: ${detail}`
-                : detail;
+                : detail);
 
           try {
             await persistSessionItem(nextItem, 'failed', currentDocId || undefined, statusMessage);
@@ -959,6 +1017,7 @@ export function ExtractPage() {
             progress: 0,
             documentId: currentDocId || nextItem.documentId,
             error: statusMessage,
+            retryCount,
           });
 
           emitToast({
@@ -1243,6 +1302,8 @@ export function ExtractPage() {
         status: 'queued' as const,
         progress: 0,
         error: undefined,
+        message: undefined,
+        retryCount: 0,
       } : item,
       );
       queueRef.current = updatedQueue;
@@ -1980,7 +2041,7 @@ export function ExtractPage() {
                             {activeItem.status === 'uploading'
                               ? 'Uploading to Raw…'
                               : activeItem.status === 'extracting'
-                                ? 'Extracting fields…'
+                                ? activeItem.message || 'Extracting fields…'
                                 : 'Saving result…'}{' '}
                             ({activeItem.progress}%)
                           </small>
@@ -2037,8 +2098,8 @@ export function ExtractPage() {
                               <small>
                                 {item.status === 'done'
                                   ? item.approved
-                                    ? 'Approved'
-                                    : 'Ready for review'
+                                    ? `Approved${item.retryCount ? ` · ${item.retryCount}/${MAX_EXTRACTION_RETRIES} retries` : ''}`
+                                    : `Ready for review${item.retryCount ? ` · ${item.retryCount}/${MAX_EXTRACTION_RETRIES} retries` : ''}`
                                   : item.error || 'Canceled'}
                               </small>
                             </div>

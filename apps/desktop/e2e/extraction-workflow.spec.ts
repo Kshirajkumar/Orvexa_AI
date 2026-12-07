@@ -33,7 +33,12 @@ async function json(route: Route, body: unknown, status = 200) {
   });
 }
 
-async function installApiFixtures(page: Page, formCode: 'ITR1' | 'ITR2') {
+async function installApiFixtures(
+  page: Page,
+  formCode: 'ITR1' | 'ITR2',
+  includeSecondClient = false,
+  failExtractionAttempts = 0,
+) {
   let reviewSession: {
     id: string;
     client_id: string;
@@ -41,6 +46,7 @@ async function installApiFixtures(page: Page, formCode: 'ITR1' | 'ITR2') {
     items: Array<Record<string, unknown>>;
   } | null = null;
   let queueOrder = 0;
+  let extractionAttempts = 0;
 
   await page.route(`${API_ORIGIN}/api/v1/**`, async (route) => {
     const request = route.request();
@@ -107,7 +113,10 @@ async function installApiFixtures(page: Page, formCode: 'ITR1' | 'ITR2') {
       return json(route, {
         success: true,
         source: 'e2e',
-        data: [{ id: clientId, name: 'Example Client', pan: 'ABCDE1234F', svc: ['ITR1'] }],
+        data: [
+          { id: clientId, name: 'Example Client', pan: 'ABCDE1234F', svc: ['ITR1'] },
+          ...(includeSecondClient ? [{ id: 'client-e2e-2', name: 'Second Client', pan: 'FGHIJ5678K', svc: ['ITR1'] }] : []),
+        ],
       });
     }
     if (path.includes('/documents/tree')) {
@@ -137,6 +146,14 @@ async function installApiFixtures(page: Page, formCode: 'ITR1' | 'ITR2') {
       }, 201);
     }
     if (path === '/extraction/process' && request.method() === 'POST') {
+      extractionAttempts += 1;
+      if (extractionAttempts <= failExtractionAttempts) {
+        return json(route, {
+          success: false,
+          code: 'TEMPORARY_WORKER_FAILURE',
+          message: 'Temporary worker failure.',
+        }, 503);
+      }
       return json(route, {
         success: true,
         source: 'e2e',
@@ -168,7 +185,29 @@ async function installApiFixtures(page: Page, formCode: 'ITR1' | 'ITR2') {
 
     return json(route, { success: true, source: 'e2e', data: [] });
   });
+  return () => extractionAttempts;
 }
+
+test('CA can open the client dropdown and select another client', async ({ page }) => {
+  await page.addInitScript(({ session }) => {
+    localStorage.setItem('taxflow_session', JSON.stringify(session));
+  }, { session: { user, token: 'e2e-token', refreshToken: 'e2e-refresh-token' } });
+  await installApiFixtures(page, 'ITR1', true);
+
+  await page.goto('/');
+  await expect(page.getByRole('banner').getByText('Dashboard')).toBeVisible({ timeout: 15_000 });
+  const tourSkip = page.getByRole('button', { name: 'Skip for now' });
+  if (await tourSkip.isVisible()) await tourSkip.click();
+
+  await page.getByRole('button', { name: 'Invoice Extraction' }).click();
+  await expect(page.getByText('Configure extraction')).toBeVisible();
+  const clientButton = page.getByRole('button', { name: 'Example Client' });
+  await expect(clientButton).toBeEnabled();
+  await clientButton.click();
+  await expect(page.getByRole('listbox')).toBeVisible();
+  await page.getByRole('option', { name: 'Second Client' }).click();
+  await expect(page.getByRole('button', { name: 'Second Client' })).toBeVisible();
+});
 
 async function completeExtractionWorkflow(
   page: Page,
@@ -176,11 +215,12 @@ async function completeExtractionWorkflow(
   formLabel: string,
   fileName: string,
   nextFileName?: string,
+  failExtractionAttempts = 0,
 ) {
   await page.addInitScript(({ session }) => {
     localStorage.setItem('taxflow_session', JSON.stringify(session));
   }, { session: { user, token: 'e2e-token', refreshToken: 'e2e-refresh-token' } });
-  await installApiFixtures(page, formCode);
+  const getExtractionAttempts = await installApiFixtures(page, formCode, false, failExtractionAttempts);
 
   await page.goto('/');
   await expect(page.getByRole('banner').getByText('Dashboard')).toBeVisible({ timeout: 15_000 });
@@ -210,8 +250,14 @@ async function completeExtractionWorkflow(
   if (nextFileName) await expect(page.getByText(nextFileName, { exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: /Upload & extract/i }).click();
+  if (failExtractionAttempts > 0) {
+    await expect(page.getByText(/Retrying extraction \(retry 1 of 3\)/)).toBeVisible();
+  }
   await expect(page.getByText('Extracted data')).toBeVisible();
   await expect(page.getByText('ABCDE1234F', { exact: true })).toBeVisible();
+  if (failExtractionAttempts > 0) {
+    expect(getExtractionAttempts()).toBe(failExtractionAttempts + 1);
+  }
 
   await page.getByRole('button', { name: /Review & approve/i }).click();
   await expect(page.getByText('Check and correct values')).toBeVisible();
@@ -235,6 +281,37 @@ test('CA can upload, extract, review, preview, and approve an ITR-1 document', a
 
 test('CA can upload, extract, review, preview, and approve an ITR-2 document', async ({ page }) => {
   await completeExtractionWorkflow(page, 'ITR2', 'ITR-2', 'itr2-ay2026.pdf');
+});
+
+test('transient extraction failure retries and then completes successfully', async ({ page }) => {
+  await completeExtractionWorkflow(page, 'ITR1', 'ITR-1 (Sahaj)', 'retry-success.pdf', undefined, 1);
+});
+
+test('transient extraction failures retry at most three times and show the retry count', async ({ page }) => {
+  await page.addInitScript(({ session }) => {
+    localStorage.setItem('taxflow_session', JSON.stringify(session));
+  }, { session: { user, token: 'e2e-token', refreshToken: 'e2e-refresh-token' } });
+  const getExtractionAttempts = await installApiFixtures(page, 'ITR1', false, 10);
+
+  await page.goto('/');
+  await expect(page.getByRole('banner').getByText('Dashboard')).toBeVisible({ timeout: 15_000 });
+  const tourSkip = page.getByRole('button', { name: 'Skip for now' });
+  if (await tourSkip.isVisible()) await tourSkip.click();
+
+  await page.getByRole('button', { name: 'Invoice Extraction' }).click();
+  await expect(page.getByText('Configure extraction')).toBeVisible();
+  await page.getByRole('button', { name: 'ITR-1 (Sahaj) Structured fields' }).click();
+  await page.locator('input[type="file"]').first().setInputFiles({
+    name: 'retry-me.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.4\n% E2E retry fixture\n'),
+  });
+  await page.getByRole('button', { name: /Upload & extract/i }).click();
+
+  await expect(page.getByText(/Retrying extraction \(retry 1 of 3\)/)).toBeVisible();
+  await expect(page.getByLabel('Extraction queue').getByText(/Retry limit reached \(3\/3\)/))
+    .toBeVisible({ timeout: 10_000 });
+  expect(getExtractionAttempts()).toBe(4);
 });
 
 test('CA is advanced to the next queued document after approving the current file', async ({ page }) => {

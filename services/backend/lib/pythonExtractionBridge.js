@@ -61,6 +61,21 @@ function mapCategoryToDocType(category) {
   }
 }
 
+function normalizeWorkerExecutionError(error) {
+  const diagnostic = [error?.message, error?.stderr]
+    .filter((value) => typeof value === 'string')
+    .join('\n');
+  const missingPillow = /No module named ['"]PIL['"]/.test(diagnostic);
+  const normalized = new Error(missingPillow
+    ? 'Image extraction is unavailable because Pillow is missing from the backend worker environment. Install services/backend/extraction-worker/requirements.txt and redeploy.'
+    : error?.killed
+      ? 'The extraction worker timed out. The original document is safe in private storage; retry when ready.'
+      : 'The extraction worker failed. Check the backend worker configuration and logs, then retry.');
+  normalized.status = missingPillow ? 503 : 502;
+  normalized.code = missingPillow ? 'WORKER_DEPENDENCY_MISSING' : 'WORKER_EXECUTION_FAILED';
+  return normalized;
+}
+
 /**
  * Execute the isolated Python extraction-worker on an in-memory Buffer.
  */
@@ -131,10 +146,7 @@ async function runPythonExtractionWorker({
     }
   } catch (error) {
     if (error.status) throw error;
-    const err = new Error(`Extraction worker failed: ${error.killed ? 'timed out' : error.message}`);
-    err.status = 502;
-    err.code = 'WORKER_EXECUTION_FAILED';
-    throw err;
+    throw normalizeWorkerExecutionError(error);
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
@@ -227,6 +239,7 @@ module.exports = {
   buildIsolatedWorkerEnv,
   canonicalResultToExtractionPayload,
   mapCategoryToDocType,
+  normalizeWorkerExecutionError,
   resolveFyFromAy,
   runPythonExtractionWorker,
 };

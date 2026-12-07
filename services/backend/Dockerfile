@@ -15,7 +15,8 @@ RUN npm ci --omit=dev
 
 COPY services/backend/extraction-worker/requirements.txt ./extraction-worker/requirements.txt
 RUN python3 -m venv /opt/venv \
-    && /opt/venv/bin/pip install --no-cache-dir -r extraction-worker/requirements.txt
+    && /opt/venv/bin/pip install --no-cache-dir -r extraction-worker/requirements.txt \
+    && /opt/venv/bin/python -c "from PIL import Image"
 
 COPY packages/extraction-contracts/ /app/packages/extraction-contracts/
 COPY services/backend/ ./
