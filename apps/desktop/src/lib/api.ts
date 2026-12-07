@@ -124,6 +124,13 @@ class ApiRequestTimeoutError extends Error {
   }
 }
 
+export class ExtractionRequestError extends Error {
+  constructor(message: string, readonly status: number, readonly code?: string) {
+    super(message);
+    this.name = 'ExtractionRequestError';
+  }
+}
+
 function delayApiRetry(milliseconds: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.reject(signal.reason);
 
@@ -1288,13 +1295,14 @@ async function runBackendDocumentExtraction(
   category: string,
   signal?: AbortSignal,
   assessmentYear?: string,
+  pdfPassword?: string,
 ) {
   let res: Response;
   try {
     res = await fetch(`${API_BASE_URL}/extraction/process`, {
       method: 'POST',
       headers: authHeaders(),
-      body: JSON.stringify({ documentId, category, assessmentYear }),
+      body: JSON.stringify({ documentId, category, assessmentYear, pdfPassword }),
       signal,
     });
   } catch (error) {
@@ -1304,7 +1312,13 @@ async function runBackendDocumentExtraction(
 
   let json: any;
   try { json = await res.json(); } catch { throw new Error(`The extraction service returned an invalid response (HTTP ${res.status}).`); }
-  if (!res.ok || !json.success) throw new Error(json.message || `AI extraction failed (HTTP ${res.status}).`);
+  if (!res.ok || !json.success) {
+    throw new ExtractionRequestError(
+      json.message || `AI extraction failed (HTTP ${res.status}).`,
+      res.status,
+      typeof json.code === 'string' ? json.code : undefined,
+    );
+  }
 
   return json;
 }
@@ -1314,8 +1328,9 @@ export async function processDocumentExtraction(
   category = 'General',
   signal?: AbortSignal,
   assessmentYear?: string,
+  pdfPassword?: string,
 ) {
-  return runBackendDocumentExtraction(documentId, category, signal, assessmentYear);
+  return runBackendDocumentExtraction(documentId, category, signal, assessmentYear, pdfPassword);
 }
 
 export interface ExtractionReviewQueueItem {
@@ -1326,7 +1341,7 @@ export interface ExtractionReviewQueueItem {
   file_name: string;
   category: string;
   assessment_year: string | null;
-  status: 'waiting_upload' | 'queued' | 'uploading' | 'extracting' | 'ready_for_review' | 'approved' | 'failed' | 'cancelled';
+  status: 'waiting_upload' | 'queued' | 'uploading' | 'extracting' | 'awaiting_password' | 'ready_for_review' | 'approved' | 'failed' | 'cancelled';
   error_message: string | null;
   document?: {
     id: string;

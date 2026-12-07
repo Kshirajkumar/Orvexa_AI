@@ -19,6 +19,7 @@ const { supabase, isConnected } = require('../db/supabase');
 const { getGeminiConfig } = require('../lib/aiProvider');
 const {
   EXTRACTION_SCHEMAS,
+  EXTRACTION_CONTRACT_VERSION,
   validateExtractionData,
   SUPPORTED_EXTRACTION_CATEGORIES,
 } = require('../lib/extractionSchema');
@@ -28,7 +29,8 @@ const { downloadDocument, isOwnedDocumentObject } = require('../lib/documentStor
 const { saveInvoiceExport } = require('../lib/invoiceExport');
 const { saveReviewedExtractionArtifact } = require('../lib/reviewedExtractionArtifact');
 const { compareExtractionVersions } = require('../lib/extractionVersioning');
-const { startExtractionRun, finishExtractionRun } = require('../lib/extractionRuns');
+const { getConfiguredGeminiUsageCost, startExtractionRun, finishExtractionRun } = require('../lib/extractionRuns');
+const { isGeminiDocumentProcessingApproved } = require('../lib/extractionPolicy');
 const { validateExtractedDataQuality } = require('../lib/extractionValidation');
 const { fetchWithRetry } = require('../lib/providerRequest');
 const { getWorkerDisposition, hasUsableExtractionData } = require('../lib/hybridExtraction');
@@ -39,7 +41,7 @@ const {
 } = require('../lib/extractionAliases');
 const REVIEW_SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const REVIEW_SESSION_STATUSES = new Set([
-  'waiting_upload', 'queued', 'uploading', 'extracting', 'ready_for_review', 'approved', 'failed', 'cancelled',
+  'waiting_upload', 'queued', 'uploading', 'extracting', 'awaiting_password', 'ready_for_review', 'approved', 'failed', 'cancelled',
 ]);
 const {
   saveExtractionVersion,
@@ -371,18 +373,22 @@ router.delete('/review-sessions/:sessionId', async (req, res) => {
  */
 router.post('/process', async (req, res) => {
   const startTime = Date.now();
-  const { documentId, category } = req.body;
+  const { documentId, category, pdfPassword } = req.body || {};
 
-  if (!documentId) {
-    return res.status(400).json({ success: false, message: 'documentId is required' });
+  if (typeof documentId !== 'string' || !REVIEW_SESSION_UUID.test(documentId)) {
+    return res.status(400).json({ success: false, message: 'A valid documentId is required.' });
+  }
+  if (pdfPassword !== undefined && (typeof pdfPassword !== 'string' || pdfPassword.length > 256)) {
+    return res.status(400).json({ success: false, message: 'The PDF password is invalid or too long.' });
   }
 
   let ownedDocument = null;
+  let extractionClaimed = false;
   let extractionRunId = null;
   try {
     // Step 1: Fetch document metadata from Supabase (or fallback)
     let doc = null;
-    if (isConnected) {
+    if (isConnected && supabase) {
       const ownedClientIds = await getOwnedClientIds(req.user.id);
       const { data, error } = await supabase
         .from('documents_metadata').select('*').eq('id', documentId).is('deletion_requested_at', null)
@@ -459,26 +465,29 @@ router.post('/process', async (req, res) => {
     if (!ALLOWED_EXTRACTION_MIMES.includes(mimeType)) {
       return res.status(415).json({ success: false, message: 'Extraction supports PDF, PNG, JPEG, WEBP, JSON, CSV, and Excel documents.' });
     }
+    if (pdfPassword !== undefined && mimeType !== 'application/pdf') {
+      return res.status(400).json({ success: false, message: 'A PDF password can only be used with a PDF document.' });
+    }
 
-    const { data: claimedDocument, error: processingError } = await supabase.from('documents_metadata')
-      .update({
-        extraction_status: 'processing',
-        category: docCategory,
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', doc.id)
-      .eq('client_id', doc.client_id)
-      .or('extraction_status.is.null,extraction_status.neq.processing')
-      .select('id')
-      .maybeSingle();
+    const { data: claimedDocument, error: processingError } = await supabase.rpc('claim_document_extraction', {
+      p_user_id: req.user.id,
+      p_document_id: doc.id,
+      p_stale_after_seconds: 300,
+    });
     if (processingError) throw processingError;
     if (!claimedDocument) {
       return res.status(409).json({ success: false, code: 'EXTRACTION_IN_PROGRESS', message: 'This document is already being extracted. Wait for the current run to finish before retrying.' });
     }
+    extractionClaimed = true;
+    const { error: categoryError } = await supabase.from('documents_metadata')
+      .update({ category: docCategory })
+      .eq('id', doc.id)
+      .eq('client_id', doc.client_id);
+    if (categoryError) throw categoryError;
 
     // Every format passes the isolated intake/security and deterministic worker before provider extraction.
     try {
-      const fileBuffer = await downloadDocument(doc);
+      const fileBuffer = await downloadDocument(doc.storage_bucket, doc.storage_object_path);
       const workerResult = await runPythonExtractionWorker({
         buffer: fileBuffer,
         fileName: doc.file_name,
@@ -487,12 +496,14 @@ router.post('/process', async (req, res) => {
         firmId: req.user.id,
         assessmentYear: doc.assessment_year || '2026-27',
         category: docCategory,
+        pdfPassword,
       });
       const workerDisposition = getWorkerDisposition(workerResult);
 
       if (workerDisposition === 'quarantined') {
         await supabase.from('documents_metadata').update({
           extraction_status: 'failed',
+          pipeline_state: 'QUARANTINED',
           extraction_error: workerResult.error?.message || 'Document quarantined by security gate.',
           updated_at: new Date().toISOString(),
         }).eq('id', doc.id).eq('client_id', doc.client_id);
@@ -506,6 +517,7 @@ router.post('/process', async (req, res) => {
       if (workerDisposition === 'awaiting_password') {
         await supabase.from('documents_metadata').update({
           extraction_status: 'awaiting_password',
+          pipeline_state: 'AWAITING_PASSWORD',
           updated_at: new Date().toISOString(),
         }).eq('id', doc.id).eq('client_id', doc.client_id);
         return res.status(409).json({
@@ -516,7 +528,7 @@ router.post('/process', async (req, res) => {
       }
 
       if (workerDisposition === 'extracted') {
-        const mapped = canonicalResultToExtractionPayload(workerResult);
+        const mapped = canonicalResultToExtractionPayload(workerResult, docCategory);
         const aliased = mapExtractionFields(mapped.extractedData, docCategory, fieldAliases, {
           fieldConfidence: mapped.fieldConfidence,
           fieldEvidence: mapped.fieldEvidence,
@@ -533,7 +545,11 @@ router.post('/process', async (req, res) => {
             throw invalidWorkerResult;
           }
           const qualityWarnings = validateExtractedDataQuality(mapped.extractedData, docCategory);
-          const combinedWarnings = [...mapped.reviewWarnings, ...qualityWarnings];
+          const combinedWarnings = [...mapped.reviewWarnings, ...qualityWarnings, {
+            code: 'COMPLETENESS_PROFILE_REQUIRED',
+            message: 'No category-specific required-field profile is configured. Review all available fields and the original document before approval.',
+            status: 'review',
+          }];
           const versionResult = await saveExtractionVersion({
             userId: req.user.id,
             document: doc,
@@ -552,7 +568,8 @@ router.post('/process', async (req, res) => {
             .from('documents_metadata')
             .update({
               status: 'Extracted',
-              extraction_status: 'completed',
+              extraction_status: 'needs_review',
+              pipeline_state: 'NEEDS_REVIEW',
               extracted_data: mapped.extractedData,
               category: docCategory,
               updated_at: new Date().toISOString(),
@@ -579,13 +596,25 @@ router.post('/process', async (req, res) => {
     }
 
     // Step 3: Delegate execution to deep ExtractionEngine (AI fallback)
+    if (pdfPassword) {
+      const error = new Error('The password-protected PDF could not yield structured fields. To protect the password and document, Gemini fallback is not used for encrypted originals; upload an unlocked copy or review the source manually.');
+      error.status = 422;
+      error.code = 'PASSWORD_PDF_REQUIRES_MANUAL_REVIEW';
+      throw error;
+    }
+    if (!isGeminiDocumentProcessingApproved()) {
+      const error = new Error('Deterministic extraction found no usable fields. Gemini processing is disabled until the practice explicitly approves third-party document processing and sets GEMINI_DOCUMENT_PROCESSING_APPROVED=true on Render.');
+      error.status = 503;
+      error.code = 'GEMINI_DOCUMENT_PROCESSING_NOT_APPROVED';
+      throw error;
+    }
     const geminiConfig = await getGeminiConfig(req.user.id);
     extractionRunId = await startExtractionRun({
       userId: req.user.id,
       document: doc,
       provider: 'gemini',
       model: geminiConfig?.model || 'database-configured',
-      schemaVersion: `${docCategory.toLowerCase()}-v1`,
+      schemaVersion: `${docCategory.toLowerCase()}-v${EXTRACTION_CONTRACT_VERSION}`,
       usageSource: 'provider_response',
     });
 
@@ -614,11 +643,14 @@ router.post('/process', async (req, res) => {
     });
 
     const duration = Date.now() - startTime;
+    const usageCost = getConfiguredGeminiUsageCost(inputTokens, outputTokens);
     const reviewScore = versionResult?.envelope?.overall_score?.review_score ?? versionResult?.envelope?.overall_score?.computed_score ?? null;
     const { data: updatedDoc, error: updateErr } = await supabase
       .from('documents_metadata')
       .update({
         status: 'Extracted',
+        extraction_status: 'needs_review',
+        pipeline_state: 'NEEDS_REVIEW',
         extracted_data: extractedData,
         category: docCategory,
         confidence_score: reviewScore,
@@ -633,7 +665,8 @@ router.post('/process', async (req, res) => {
       client_id: doc.client_id, document_id: documentId,
       operation: 'extraction', model_used: geminiConfig?.model || 'database-configured',
       input_tokens: inputTokens, output_tokens: outputTokens,
-      cost_usd: ((inputTokens * 0.000075 + outputTokens * 0.0003) / 1000),
+      cost_usd: usageCost.costUsd,
+      cost_source: usageCost.costSource,
       duration_ms: duration, success: true, usage_source: 'provider_response'
     }]);
     if (usageError) console.warn('[Extraction] AI usage logging was skipped:', usageError.message);
@@ -641,7 +674,8 @@ router.post('/process', async (req, res) => {
       status: 'succeeded',
       inputTokens,
       outputTokens,
-      costUsd: ((inputTokens * 0.000075 + outputTokens * 0.0003) / 1000),
+      costUsd: usageCost.costUsd,
+      costSource: usageCost.costSource,
       durationMs: duration,
       providerRequestId,
     });
@@ -665,10 +699,14 @@ router.post('/process', async (req, res) => {
     });
 
   } catch (err) {
-    if (ownedDocument && supabase) {
+    if (extractionClaimed && ownedDocument && supabase) {
       try {
         await supabase.from('documents_metadata')
-          .update({ extraction_status: 'extraction_failed', updated_at: new Date().toISOString() })
+          .update({
+            extraction_status: 'extraction_failed',
+            pipeline_state: 'FAILED_RETRYABLE',
+            updated_at: new Date().toISOString(),
+          })
           .eq('id', ownedDocument.id)
           .eq('client_id', ownedDocument.client_id);
       } catch (statusError) {
@@ -678,11 +716,15 @@ router.post('/process', async (req, res) => {
     await finishExtractionRun(extractionRunId, {
       status: 'failed',
       durationMs: Date.now() - startTime,
-      errorCode: err.status ? String(err.status) : 'EXTRACTION_FAILED',
+      errorCode: err.code || (err.status ? String(err.status) : 'EXTRACTION_FAILED'),
       errorMessage: err.message,
     });
     console.error('[Extraction] Error:', err.message);
-    res.status(Number.isInteger(err.status) ? err.status : 500).json({ success: false, message: err.message });
+    res.status(Number.isInteger(err.status) ? err.status : 500).json({
+      success: false,
+      ...(typeof err.code === 'string' ? { code: err.code } : {}),
+      message: err.message,
+    });
   }
 });
 
@@ -942,15 +984,19 @@ router.post('/versions/:documentId/restore', async (req, res) => {
  */
 router.get('/pending', async (req, res) => {
   try {
-    if (isConnected) {
+    if (isConnected && supabase) {
+      const ownedClientIds = await getOwnedClientIds(req.user.id);
       const { data, error } = await supabase
         .from('documents_metadata')
         .select('*')
-        .in('client_id', (await getOwnedClientIds(req.user.id)).length ? await getOwnedClientIds(req.user.id) : ['00000000-0000-0000-0000-000000000000'])
+        .in('client_id', ownedClientIds.length ? ownedClientIds : ['00000000-0000-0000-0000-000000000000'])
         .in('status', ['Extracted'])
         .order('created_at', { ascending: false });
       if (error) throw error;
       return res.json({ success: true, count: data.length, source: 'supabase', data });
+    }
+    if (process.env.NODE_ENV === 'production') {
+      return res.status(503).json({ success: false, message: 'Pending extraction data is unavailable because the production database is not connected.' });
     }
     res.json({ success: true, count: 1, source: 'demo', data: [
       { id: 'doc-101', file_name: 'GST_Invoice_Sep_2026.pdf', status: 'Extracted', confidence_score: 96, category: 'GST' }
@@ -967,18 +1013,25 @@ router.get('/pending', async (req, res) => {
  */
 router.get('/ai-usage', async (req, res) => {
   try {
-    if (isConnected) {
+    if (isConnected && supabase) {
+      const ownedClientIds = await getOwnedClientIds(req.user.id);
       const { data, error } = await supabase
         .from('ai_usage_log')
-        .select('operation, model_used, input_tokens, output_tokens, cost_usd, success, created_at')
-        .in('client_id', (await getOwnedClientIds(req.user.id)).length ? await getOwnedClientIds(req.user.id) : ['00000000-0000-0000-0000-000000000000'])
+        .select('operation, model_used, input_tokens, output_tokens, cost_usd, cost_source, success, created_at')
+        .in('client_id', ownedClientIds.length ? ownedClientIds : ['00000000-0000-0000-0000-000000000000'])
         .order('created_at', { ascending: false })
         .limit(100);
       if (error) throw error;
 
-      const totalCost = data.reduce((sum, r) => sum + (r.cost_usd || 0), 0);
+      const costsAreKnown = data.every((row) => row.cost_source === 'configured_rate');
+      const totalCost = costsAreKnown
+        ? data.reduce((sum, row) => sum + (row.cost_usd || 0), 0).toFixed(4)
+        : null;
       const totalCalls = data.length;
-      return res.json({ success: true, source: 'supabase', totalCalls, totalCostUSD: totalCost.toFixed(4), data });
+      return res.json({ success: true, source: 'supabase', totalCalls, totalCostUSD: totalCost, data });
+    }
+    if (process.env.NODE_ENV === 'production') {
+      return res.status(503).json({ success: false, message: 'AI usage statistics are unavailable because the production database is not connected.' });
     }
     res.json({
       success: true, source: 'demo',
@@ -986,8 +1039,8 @@ router.get('/ai-usage', async (req, res) => {
       data: [{ operation: 'extraction', model_used: 'database-configured', success: true, created_at: new Date().toISOString() }]
     });
   } catch (err) {
-    console.error('[Extraction] /pending error:', err.message);
-    res.status(500).json({ success: false, message: 'Could not load pending documents for review.' });
+    console.error('[Extraction] AI usage statistics could not be loaded:', err.message);
+    res.status(500).json({ success: false, message: 'AI usage statistics could not be loaded.' });
   }
 });
 

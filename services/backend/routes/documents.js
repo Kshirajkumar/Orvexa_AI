@@ -90,6 +90,9 @@ router.get('/search', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Search text must be between 2 and 100 characters.' });
     }
     if (!isConnected || !supabase) {
+      if (process.env.NODE_ENV === 'production') {
+        return res.status(503).json({ success: false, message: 'Cloud document search is unavailable. Reconnect the production database and try again.' });
+      }
       return res.json({ success: true, source: 'demo', data: [] });
     }
 
@@ -143,6 +146,9 @@ router.get('/', async (req, res) => {
       if (error) throw error;
       return res.json({ success: true, count: data.length, source: 'supabase', data });
     }
+    if (process.env.NODE_ENV === 'production') {
+      return res.status(503).json({ success: false, message: 'Cloud document storage is unavailable. Reconnect the production database and try again.' });
+    }
     let docs = fallbackDocuments;
     if (req.query.clientId) docs = docs.filter(d => d.client_id === req.query.clientId);
     res.json({ success: true, count: docs.length, source: 'demo', data: docs });
@@ -159,7 +165,7 @@ router.get('/', async (req, res) => {
 // GET /api/v1/documents/:id — Get single document metadata
 router.get('/:id', async (req, res) => {
   try {
-    if (isConnected) {
+    if (isConnected && supabase) {
       const ownedClientIds = await getOwnedClientIds(req.user.id);
       const { data, error } = await supabase
         .from('documents_metadata').select('*').eq('id', req.params.id)
@@ -169,6 +175,9 @@ router.get('/:id', async (req, res) => {
       if (!data) return res.status(404).json({ success: false, message: 'Document not found' });
       if (data.source === 'Telegram') return res.status(404).json({ success: false, message: 'Document not found' });
       return res.json({ success: true, source: 'supabase', data });
+    }
+    if (process.env.NODE_ENV === 'production') {
+      return res.status(503).json({ success: false, message: 'Cloud document storage is unavailable. Reconnect the production database and try again.' });
     }
     const doc = fallbackDocuments.find(d => d.id === req.params.id);
     if (!doc) return res.status(404).json({ success: false, message: 'Document not found' });
@@ -940,6 +949,9 @@ router.post('/:id/verify', async (req, res) => {
       return res.json({ success: true, source: 'supabase', data, extractionVersion, reviewedArtifact });
     }
 
+    if (process.env.NODE_ENV === 'production') {
+      return res.status(503).json({ success: false, message: 'Cloud document review is unavailable. Reconnect the production database and try again.' });
+    }
     const doc = fallbackDocuments.find(d => d.id === req.params.id);
     if (!doc) return res.status(404).json({ success: false, message: 'Document not found' });
     doc.status = 'Verified';
@@ -990,6 +1002,9 @@ router.post('/:id/reject', async (req, res) => {
       if (error) throw error;
       if (!data) return res.status(404).json({ success: false, message: 'Document not found.' });
       return res.json({ success: true, source: 'supabase', data });
+    }
+    if (process.env.NODE_ENV === 'production') {
+      return res.status(503).json({ success: false, message: 'Cloud document review is unavailable. Reconnect the production database and try again.' });
     }
     const doc = fallbackDocuments.find(d => d.id === req.params.id);
     if (!doc) return res.status(404).json({ success: false, message: 'Document not found.' });

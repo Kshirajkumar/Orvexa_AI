@@ -3,6 +3,7 @@
 import argparse
 from dataclasses import asdict
 import json
+import os
 from pathlib import Path
 import sys
 from typing import Any, Optional
@@ -190,6 +191,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--ay", required=True)
     parser.add_argument("--doc-type", default="general")
     args = parser.parse_args(argv)
+    pdf_password = os.environ.pop("ORVEXA_PDF_PASSWORD", None)
 
     result = run_extraction(
         args.input,
@@ -199,6 +201,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         fy=args.fy,
         ay=args.ay,
         doc_type=args.doc_type,
+        pdf_password=pdf_password,
     )
     json.dump(result, sys.stdout)
     sys.stdout.write("\n")

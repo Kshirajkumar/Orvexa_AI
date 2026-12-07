@@ -4,10 +4,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const routeSource = fs.readFileSync(path.join(__dirname, '..', 'routes', 'extraction.js'), 'utf8');
+const storageSource = fs.readFileSync(path.join(__dirname, '..', 'lib', 'documentStorage.js'), 'utf8');
 const baseSql = fs.readFileSync(path.join(__dirname, '..', 'db', 'extraction_versioning.sql'), 'utf8');
 const repairSql = fs.readFileSync(path.join(__dirname, '..', 'db', 'extraction_versioning_digest_fix.sql'), 'utf8');
 const clientDeletionRelationshipsSql = fs.readFileSync(path.join(__dirname, '..', 'db', 'client_deletion_relationships.sql'), 'utf8');
 const runsSql = fs.readFileSync(path.join(__dirname, '..', 'db', 'extraction_runs.sql'), 'utf8');
+const runtimeHardeningSql = fs.readFileSync(path.join(__dirname, '..', 'db', 'extraction_runtime_hardening.sql'), 'utf8');
+const passwordRetrySql = fs.readFileSync(path.join(__dirname, '..', 'db', 'extraction_review_password_retry.sql'), 'utf8');
 
 test('version hashing explicitly qualifies pgcrypto digest and preserves UTF-8 input', () => {
   for (const sql of [baseSql, repairSql]) {
@@ -29,7 +32,7 @@ test('document delete audit skips rows whose client is being cascaded', () => {
 });
 
 test('extraction failure status is scoped to the verified document client', () => {
-  assert.match(routeSource, /if \(ownedDocument && supabase\)/);
+  assert.match(routeSource, /if \(extractionClaimed && ownedDocument && supabase\)/);
   assert.match(routeSource, /\.eq\('id', ownedDocument\.id\)\s*\.eq\('client_id', ownedDocument\.client_id\)/);
   assert.doesNotMatch(routeSource, /\.update\(\{ extraction_status: 'extraction_failed',[\s\S]{0,220}\.eq\('id', documentId\);/);
 });
@@ -94,13 +97,45 @@ test('exact processed-file duplicate guard runs before category/provider work', 
   assert.match(routeSource, /\.eq\('client_id', doc\.client_id\)/);
 });
 
-test('extraction claims are conditional so concurrent clicks cannot start two runs', () => {
-  assert.match(routeSource, /extraction_status\.is\.null,extraction_status\.neq\.processing/);
+test('extraction uses an atomic owner-scoped claim with stale-lease recovery', () => {
+  assert.match(routeSource, /supabase\.rpc\('claim_document_extraction'/);
   assert.match(routeSource, /code: 'EXTRACTION_IN_PROGRESS'/);
+  assert.match(runtimeHardeningSql, /CREATE OR REPLACE FUNCTION public\.claim_document_extraction/);
+  assert.match(runtimeHardeningSql, /d\.updated_at <= now\(\) - make_interval/);
+  assert.match(runtimeHardeningSql, /GRANT EXECUTE ON FUNCTION public\.claim_document_extraction[\s\S]*TO service_role/);
+  assert.doesNotMatch(runtimeHardeningSql, /GRANT EXECUTE ON FUNCTION public\.claim_document_extraction[\s\S]*TO authenticated/);
+});
+
+test('production document reads fail closed and extraction costs are never presented as known without rates', () => {
+  const documentsSource = fs.readFileSync(path.join(__dirname, '..', 'routes', 'documents.js'), 'utf8');
+  assert.match(documentsSource, /process\.env\.NODE_ENV === 'production'[\s\S]{0,180}status\(503\)/);
+  assert.match(routeSource, /costsAreKnown[\s\S]*cost_source === 'configured_rate'/);
+  assert.match(routeSource, /totalCostUSD: totalCost/);
+  assert.match(runtimeHardeningSql, /ADD COLUMN IF NOT EXISTS cost_source text NOT NULL DEFAULT 'unknown'/);
+});
+
+test('durable review queue supports password retry and restricts status transitions', () => {
+  assert.match(passwordRetrySql, /'awaiting_password'/);
+  assert.match(passwordRetrySql, /item_row\.status = 'awaiting_password' AND p_status IN \('queued', 'cancelled'\)/);
+  assert.match(passwordRetrySql, /TO service_role/);
+  assert.match(routeSource, /'awaiting_password'/);
 });
 
 test('verification requires an existing extraction result', () => {
   const documentsSource = fs.readFileSync(path.join(__dirname, '..', 'routes', 'documents.js'), 'utf8');
   assert.match(documentsSource, /no saved extraction to verify/);
   assert.match(documentsSource, /current_extraction_version/);
+});
+
+test('extraction downloads the source from its private bucket and object key', () => {
+  assert.match(routeSource, /downloadDocument\(doc\.storage_bucket,\s*doc\.storage_object_path\)/);
+});
+
+test('reviewed JSON storage permits the database-required Verified status', () => {
+  assert.match(storageSource, /!?\[?'Extracted',\s*'Generated',\s*'Verified'\]?/);
+});
+
+test('deterministic extraction remains explicitly in the human-review state', () => {
+  assert.match(routeSource, /pipeline_state:\s*'NEEDS_REVIEW'/);
+  assert.match(routeSource, /extraction_status:\s*'needs_review'/);
 });

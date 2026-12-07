@@ -17,7 +17,7 @@ For the detailed, dated baseline, see [Product Status](docs/product-status.md). 
 | **Desktop application** (Tauri v2, React 18, TypeScript) | Built | Client, files, extraction/review, deadlines, messaging, generation, onboarding, profile, settings, and subscription screens. |
 | **Backend API** (Node.js, Express 5) | Built | Authenticated domain APIs for clients, documents, portal, extraction, review, deadlines, generation, messaging, notifications, and cleanup. |
 | **Client portal and document storage** | Configuration required | Portal invitations and uploads use private Supabase Storage; apply the documented database migrations before enabling them. |
-| **AI extraction and review** | Configuration required | Gemini runs through the backend. The optional Windows OpenRouter-key mode stores its key in Windows Credential Manager and sends extraction images directly from the desktop to OpenRouter. Extraction values are schema-checked and require human review. |
+| **AI extraction and review** | Configuration required | All document extraction runs through the backend-owned isolated deterministic worker first. Gemini fallback is disabled unless the practice explicitly approves third-party document processing. Extraction values are schema-checked and require human review. Local OpenRouter credentials are not used for document extraction. |
 | **Invoice review** | Configuration required | GST invoice review detects duplicate originals/matches, records approved versions, and saves a versioned JSON export in the private `Extracted` folder. Requires the invoice-review SQL migrations. |
 | **Telegram** | Configuration required | Text messaging, client linking, and scheduled reminders. Telegram is not a document-transfer channel; clients upload through the secure portal. |
 | **WhatsApp** | Configuration required | Backend webhook, status, and outbound messaging integration; enablement depends on valid Meta credentials and webhook configuration. |
@@ -58,7 +58,7 @@ Legacy identifiers such as the `taxflow-intake` storage bucket and `com.taxflow.
 3. **Telegram is not document storage**: Telegram media from linked active clients is not downloaded or stored. The bot responds with a privacy notice and the client's portal invitation or sign-in link; documents must be uploaded through the secure client portal.
 4. **Row Level Security (RLS)**: Database policies are defined to isolate account-owned practice data while allowing shared default templates. Apply the migrations and verify policies on the target Supabase project before deployment.
 
-The optional local OpenRouter mode sends document images directly from the Windows desktop to OpenRouter. Use it only when that transfer is acceptable for the document and account; otherwise use the backend-configured provider.
+Document files are not sent from the desktop directly to an AI provider. The backend runs the isolated deterministic worker first; only when that worker has no usable fields and the practice has explicitly enabled Gemini document processing may the backend send the document to Google Gemini. The worker itself receives no Supabase, database, or AI provider credentials.
 
 ---
 
@@ -75,9 +75,10 @@ To set up or refresh your Supabase database:
    - Auto-healing queries for clients missing country association.
 3. **Document lifecycle**: Apply [`services/backend/db/document_lifecycle.sql`](services/backend/db/document_lifecycle.sql) and then [`services/backend/db/document_lifecycle_fk_indexes.sql`](services/backend/db/document_lifecycle_fk_indexes.sql) before using document versioning and durable storage cleanup.
 4. **Invoice review and export**: Apply [`services/backend/db/invoice_review_workflow.sql`](services/backend/db/invoice_review_workflow.sql), then [`services/backend/db/invoice_review_source_idx.sql`](services/backend/db/invoice_review_source_idx.sql). These add duplicate-aware invoice review, review/version history, and the database functions used to save approved JSON exports. They require the core schema and document lifecycle migrations. If the workflow script was previously installed, reapply it to update the export-version category check.
-5. **Unified extraction profiles and review queue**: First confirm the target already has the extraction-versioning schema (`extraction_versions`, `extraction_runs`, and the `save_extraction_version`/`approve_extraction_version` functions), as well as the document lifecycle columns. Then apply [`services/backend/db/extraction_field_aliases.sql`](services/backend/db/extraction_field_aliases.sql), [`services/backend/db/extraction_review_sessions.sql`](services/backend/db/extraction_review_sessions.sql), and [`services/backend/db/reviewed_extraction_artifacts.sql`](services/backend/db/reviewed_extraction_artifacts.sql), in that order. These add system/practice field aliases, one active client queue per user with resumable item states, and a private immutable JSON artifact for every approved extraction category. Existing databases may have obtained the prerequisite schema through different historical migration scripts; inspect the live schema before applying older overlapping extraction migrations. Do not apply these scripts to production until the target project has been backed up and the prerequisites confirmed.
-6. **Telegram and client portal**: From `services/backend`, run `npm run migrate:telegram` with `DATABASE_URL` set for the same project. Follow the [Telegram integration guide](docs/telegram-integration.md) for portal, bucket, and relay setup.
-7. **Backend worker permissions**: After applying the document lifecycle, inbox automation, and website email outbox schemas, run [`services/backend/db/backend_worker_permissions.sql`](services/backend/db/backend_worker_permissions.sql) in the same project's Supabase SQL Editor. This grants worker access only to `service_role`; never grant these permissions to `anon` or `authenticated`.
+5. **Unified extraction profiles and review queue**: First confirm the target already has the extraction-versioning schema (`extraction_versions`, `extraction_runs`, and the `save_extraction_version`/`approve_extraction_version` functions), as well as the document lifecycle columns. Then apply [`services/backend/db/extraction_field_aliases.sql`](services/backend/db/extraction_field_aliases.sql), [`services/backend/db/extraction_review_sessions.sql`](services/backend/db/extraction_review_sessions.sql), [`services/backend/db/reviewed_extraction_artifacts.sql`](services/backend/db/reviewed_extraction_artifacts.sql), and [`services/backend/db/extraction_review_password_retry.sql`](services/backend/db/extraction_review_password_retry.sql), in that order. These add system/practice field aliases, one active client queue per user with resumable item states, private immutable JSON artifacts, and durable password-retry states.
+6. **Extraction runtime hardening**: After the core schema, document lifecycle, extraction pipeline v2, extraction versioning, and `extraction_runs.sql` are installed, apply [`services/backend/db/extraction_runtime_hardening.sql`](services/backend/db/extraction_runtime_hardening.sql). It adds usage-cost provenance, a service-role-only atomic extraction claim with stale-lease recovery, and removes direct authenticated document-metadata UPDATE access. These scripts are forward migrations; do not run them against production until prerequisites and current policies have been checked and the database backed up.
+7. **Telegram and client portal**: From `services/backend`, run `npm run migrate:telegram` with `DATABASE_URL` set for the same project. Follow the [Telegram integration guide](docs/telegram-integration.md) for portal, bucket, and relay setup.
+8. **Backend worker permissions**: After applying the document lifecycle, inbox automation, and website email outbox schemas, run [`services/backend/db/backend_worker_permissions.sql`](services/backend/db/backend_worker_permissions.sql) in the same project's Supabase SQL Editor. This grants worker access only to `service_role`; never grant these permissions to `anon` or `authenticated`.
 
 ---
 
@@ -112,6 +113,7 @@ SUPABASE_STORAGE_BUCKET=taxflow-intake
 CLIENT_PORTAL_URL=https://www.getorvexa.in
 GEMINI_API_KEY=your-google-gemini-api-key
 GEMINI_MODEL=gemini-2.5-flash
+GEMINI_DOCUMENT_PROCESSING_APPROVED=false
 TELEGRAM_BOT_TOKEN=your-telegram-bot-token
 TELEGRAM_BOT_USERNAME=@YourPracticeBot
 TELEGRAM_WEBHOOK_SECRET=your-secure-webhook-secret
@@ -120,6 +122,10 @@ WHATSAPP_ACCESS_TOKEN=your-whatsapp-access-token
 WHATSAPP_VERIFY_TOKEN=your-long-random-webhook-verification-token
 WHATSAPP_APP_SECRET=your-meta-app-secret
 ```
+
+### Render backend deployment
+
+Use the Docker runtime with `services/backend` as the Render service root and its `Dockerfile` as the build file. The image installs Python dependencies and native Tesseract OCR together. Set the required backend secrets and Supabase settings in Render's environment configuration; do not add `.env` to the image. Keep `GEMINI_DOCUMENT_PROCESSING_APPROVED=false` unless the practice has approved Google's processing of its document data. If provider prices are configured, set both `GEMINI_INPUT_COST_PER_MILLION_USD` and `GEMINI_OUTPUT_COST_PER_MILLION_USD`; otherwise usage costs remain explicitly unknown. Use `/api/v1/health` as the health-check path.
 
 ### 2. Run development
 

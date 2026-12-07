@@ -2,6 +2,7 @@ const contracts = require('../../../packages/extraction-contracts/contracts.json
 const { ASSESSMENT_YEAR, getOfficialManifest, validateFilingData } = require('./filingWorkflow');
 
 const EXTRACTION_SCHEMAS = contracts.categories;
+const EXTRACTION_CONTRACT_VERSION = contracts.version;
 const SUPPORTED_EXTRACTION_CATEGORIES = Object.freeze(Object.keys(EXTRACTION_SCHEMAS));
 const MAX_PROVIDER_JSON_CHARS = 200_000;
 
@@ -69,14 +70,14 @@ function getCategoryUserPrompt(category, { assessmentYear = ASSESSMENT_YEAR, cli
       `TAX (as printed): tax_payable, tds_total, tcs_total, advance_tax, self_assessment_tax, total_taxes_paid, refund_amount, tax_due_amount\n` +
       `BANK: refund_bank_name, refund_bank_ifsc, refund_bank_account_last4\n` +
       `OFFICIAL SECTIONS: also return official_sections as an object keyed by the visible AY ${assessmentYear} ITR schedule/section name. Preserve visible values and nested rows; use null for unreadable values and do not calculate totals.\n` +
-      `LINE ITEMS: employers (name, tan, gross_salary, tds), tds_entries (deductor_name, deductor_tan, amount_paid, tds_deducted), bank_accounts (bank_name, ifsc, account_last4)\n\n` +
+      `REPEATED DETAILS: put employer, TDS, and bank-account rows that are not represented by quarterly_tds inside other_fields, preserving each printed label and value. Do not add new top-level fields.\n\n` +
       `For an ITR-1 return mark the ITR-2 ONLY fields as status "missing".\n\n` +
       getExtractionPrompt(norm, assessmentYear) + aliasInstruction;
   }
   if (norm === 'Form16') {
     return `Document type: Form 16 Assessment year expected: ${assessmentYear}\n` +
       `Return: employer_name, employer_tan, employer_pan, employee_name, employee_pan, financial_year, assessment_year, certificate_number, gross_salary, allowances_exempt_u_s_10, standard_deduction, professional_tax, income_from_salary, ded_80c, ded_80ccd_1b, ded_80d, other_chapter_vi_a_total, total_taxable_income, tax_on_total_income, rebate_87a, health_and_education_cess, total_tax_payable, tds_deducted_total, quarterly_tds (quarter, receipt_number, amount_paid, tds_deducted, deposited).\n` +
-      `If Part A and Part B are both present, read both. If only one is present, mark the other part's fields missing and add a warning.\n\n` +
+      `If Part A and Part B are both present, read both. If only one is present, mark the other part's fields missing and add a warning. Put additional visible schedule values in other_fields rather than inventing top-level keys.\n\n` +
       getExtractionPrompt(norm, assessmentYear) + aliasInstruction;
   }
   return getExtractionPrompt(norm, ASSESSMENT_YEAR) + aliasInstruction;
@@ -159,6 +160,7 @@ function validateExtractionData(data, category) {
 
 module.exports = {
   EXTRACTION_SCHEMAS,
+  EXTRACTION_CONTRACT_VERSION,
   SUPPORTED_EXTRACTION_CATEGORIES,
   getExtractionPrompt,
   getCategoryUserPrompt,

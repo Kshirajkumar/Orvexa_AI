@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { promisify } = require('node:util');
+const { EXTRACTION_SCHEMAS } = require('./extractionSchema');
 
 const execFileAsync = promisify(execFile);
 
@@ -20,7 +21,7 @@ const WORKER_DIR = path.join(__dirname, '..', 'extraction-worker');
 const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_STDOUT_BYTES = 10 * 1024 * 1024;
 
-function buildIsolatedWorkerEnv() {
+function buildIsolatedWorkerEnv(pdfPassword) {
   const safeEnv = {
     PYTHONUTF8: '1',
     PYTHONIOENCODING: 'utf-8',
@@ -28,6 +29,7 @@ function buildIsolatedWorkerEnv() {
   for (const key of ['PATH', 'Path', 'SYSTEMROOT', 'SystemRoot', 'TEMP', 'TMP', 'HOME']) {
     if (process.env[key]) safeEnv[key] = process.env[key];
   }
+  if (typeof pdfPassword === 'string' && pdfPassword.length > 0) safeEnv.ORVEXA_PDF_PASSWORD = pdfPassword;
   return safeEnv;
 }
 
@@ -70,12 +72,19 @@ async function runPythonExtractionWorker({
   firmId,
   assessmentYear = '2026-27',
   category = 'General',
+  pdfPassword,
   pythonBin = process.env.PYTHON_EXTRACTION_BIN || 'python',
   timeoutMs = DEFAULT_TIMEOUT_MS,
 }) {
   if (!Buffer.isBuffer(buffer) || !buffer.length) {
     const err = new Error('Document buffer is empty.');
     err.status = 400;
+    throw err;
+  }
+  if (pdfPassword !== undefined && (typeof pdfPassword !== 'string' || pdfPassword.length > 256)) {
+    const err = new Error('The PDF password is invalid or too long.');
+    err.status = 400;
+    err.code = 'INVALID_PDF_PASSWORD';
     throw err;
   }
 
@@ -106,7 +115,7 @@ async function runPythonExtractionWorker({
 
     const { stdout } = await execFileAsync(pythonBin, args, {
       cwd: WORKER_DIR,
-      env: buildIsolatedWorkerEnv(),
+      env: buildIsolatedWorkerEnv(pdfPassword),
       timeout: timeoutMs,
       maxBuffer: MAX_STDOUT_BYTES,
       windowsHide: true,
@@ -134,17 +143,54 @@ async function runPythonExtractionWorker({
 /**
  * Convert Python worker canonical records into the backend's extraction envelope fields.
  */
-function canonicalResultToExtractionPayload(workerResult) {
+function canonicalResultToExtractionPayload(workerResult, category = 'General') {
   const extractedData = {};
   const fieldEvidence = {};
   const fieldConfidence = {};
   const reviewWarnings = [];
+  const properties = EXTRACTION_SCHEMAS[category]?.properties || {};
 
   for (const rec of workerResult?.records || []) {
     if (!rec || !rec.field) continue;
-    extractedData[rec.field] = rec.value;
+    if (/^page_\d+_readability$/.test(rec.field)) {
+      reviewWarnings.push({
+        path: rec.field,
+        code: 'PAGE_READABILITY',
+        message: 'The worker recorded page readability diagnostics; review the original page before relying on extracted values.',
+        status: 'review',
+      });
+      continue;
+    }
+
+    let field = rec.field;
+    if (category === 'Form16' && field === 'pan') field = 'employee_pan';
+    else if (category === 'BankStatement' && field === 'rows') field = 'transactions';
+
+    if (Object.prototype.hasOwnProperty.call(properties, field)) {
+      extractedData[field] = rec.value;
+    } else if (Object.prototype.hasOwnProperty.call(properties, 'official_sections')) {
+      extractedData.official_sections = {
+        ...(extractedData.official_sections || {}),
+        [field]: rec.value,
+      };
+      field = `official_sections.${field}`;
+    } else if (Object.prototype.hasOwnProperty.call(properties, 'other_fields')) {
+      extractedData.other_fields = [
+        ...(extractedData.other_fields || []),
+        { label: field, value: rec.value },
+      ];
+      field = `other_fields.${extractedData.other_fields.length - 1}`;
+    } else {
+      reviewWarnings.push({
+        path: field,
+        code: 'UNMAPPED_WORKER_FIELD',
+        message: 'A deterministic worker field did not match the selected category contract and was not saved.',
+        status: 'review',
+      });
+      continue;
+    }
     if (rec.source) {
-      fieldEvidence[rec.field] = {
+      fieldEvidence[field] = {
         page: rec.source.page ?? null,
         quote: rec.source.text ?? null,
         bbox: rec.source.bbox ?? null,
@@ -155,14 +201,14 @@ function canonicalResultToExtractionPayload(workerResult) {
     }
     const conf = rec.ocr_confidence ?? rec.map_confidence ?? null;
     if (conf !== null && conf !== undefined) {
-      fieldConfidence[rec.field] = conf;
+      fieldConfidence[field] = conf;
     }
     for (const valEntry of rec.validation || []) {
       if (valEntry.status && valEntry.status !== 'pass') {
         reviewWarnings.push({
-          path: rec.field,
+          path: field,
           code: valEntry.rule,
-          message: valEntry.message || `Validation ${valEntry.status} on ${rec.field}`,
+          message: valEntry.message || `Validation ${valEntry.status} on ${field}`,
           status: rec.status === 'CONFLICT' ? 'conflict' : 'review',
         });
       }

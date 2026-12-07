@@ -1,5 +1,5 @@
 {
-  "version": "2",
+  "version": "3",
   "categories": {
     "GST": {
       "type": "object",
@@ -38,7 +38,8 @@
               "total_amount": { "type": "number" }
             }
           }
-        }
+        },
+        "other_fields": { "type": "array", "items": { "type": "object", "additionalProperties": true } }
       }
     },
     "IncomeTax": {
@@ -190,6 +191,7 @@
         "assessment_year": { "type": "string" },
         "certificate_number": { "type": "string" },
         "gross_salary": { "type": "number" },
+        "net_pay": { "type": "number" },
         "allowances_exempt_u_s_10": { "type": "number" },
         "hra_exemption": { "type": "number" },
         "lta_exemption": { "type": "number" },
@@ -225,7 +227,8 @@
               "deposited": { "type": "number" }
             }
           }
-        }
+        },
+        "other_fields": { "type": "array", "items": { "type": "object", "additionalProperties": true } }
       }
     },
     "BankStatement": {
@@ -241,7 +244,9 @@
         "closing_balance": { "type": "number" },
         "total_credits": { "type": "number" },
         "total_debits": { "type": "number" },
-        "transaction_count": { "type": "number" }
+        "transaction_count": { "type": "number" },
+        "transactions": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+        "other_fields": { "type": "array", "items": { "type": "object", "additionalProperties": true } }
       }
     },
     "Notice": {
@@ -257,7 +262,8 @@
         "assessment_year": { "type": "string" },
         "demand_amount": { "type": "number" },
         "reason": { "type": "string" },
-        "action_required": { "type": "string" }
+        "action_required": { "type": "string" },
+        "other_fields": { "type": "array", "items": { "type": "object", "additionalProperties": true } }
       }
     },
     "General": {

@@ -12,6 +12,7 @@ import {
   fetchExtractionFieldAliases,
   saveExtractionFieldAlias,
   deleteExtractionFieldAlias,
+  ExtractionRequestError,
   processDocumentExtraction,
   uploadDocument,
   type DocumentItem,
@@ -28,7 +29,7 @@ import {
 import '../styles/extract.css';
 
 type SourceMode = 'upload' | 'cloud';
-type QueueItemStatus = 'queued' | 'uploading' | 'extracting' | 'saving' | 'done' | 'error' | 'canceled';
+type QueueItemStatus = 'queued' | 'uploading' | 'extracting' | 'saving' | 'done' | 'error' | 'awaitingPassword' | 'canceled';
 type ConnectionState = 'online' | 'offline' | 'reconnecting';
 
 interface RawCloudFile {
@@ -59,6 +60,7 @@ interface QueueItem {
   status: QueueItemStatus;
   progress: number;
   error?: string;
+  pdfPasswordDraft?: string;
   message?: string;
   extractedData?: Record<string, unknown>;
   reviewWarnings?: string[];
@@ -79,6 +81,7 @@ const CATEGORIES = [
 
 const ALLOWED_EXTENSIONS = new Set(['pdf', 'png', 'jpg', 'jpeg', 'webp', 'json', 'csv', 'xls', 'xlsx']);
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const EXTRACTION_TIMEOUT_MS = 150_000;
 const MIME_TO_EXTENSION: Record<string, string> = {
   'application/pdf': '.pdf',
   'image/png': '.png',
@@ -331,7 +334,7 @@ export function ExtractPage() {
   );
   const queuedItems = useMemo(() => queue.filter((item) => item.status === 'queued'), [queue]);
   const finishedItems = useMemo(
-    () => queue.filter((item) => item.status === 'done' || item.status === 'error' || item.status === 'canceled'),
+    () => queue.filter((item) => item.status === 'done' || item.status === 'error' || item.status === 'awaitingPassword' || item.status === 'canceled'),
     [queue],
   );
   const isBusy = Boolean(activeItem);
@@ -489,6 +492,8 @@ export function ExtractPage() {
                 ? 'queued'
                 : item.status === 'failed'
                   ? 'error'
+                : item.status === 'awaiting_password'
+                  ? 'awaitingPassword'
                   : item.status === 'cancelled'
                     ? 'canceled'
                     : item.status === 'uploading' && document
@@ -525,7 +530,9 @@ export function ExtractPage() {
             assessmentYear: item.assessment_year || undefined,
             status,
             progress: status === 'done' ? 100 : 0,
-            error: item.status === 'waiting_upload' || (item.status === 'uploading' && !document)
+            error: item.status === 'awaiting_password'
+              ? item.error_message || 'This PDF is password-protected. Enter its password to retry.'
+              : item.status === 'waiting_upload' || (item.status === 'uploading' && !document)
               ? 'This local file was not fully uploaded before the app closed. Select it again to continue.'
               : item.error_message || (item.status === 'extracting' && !hasExtraction
                 ? 'The previous extraction did not finish. Retry this item.'
@@ -749,7 +756,7 @@ export function ExtractPage() {
 
   const persistSessionItem = useCallback(async (
     item: QueueItem,
-    status: 'waiting_upload' | 'queued' | 'uploading' | 'extracting' | 'ready_for_review' | 'approved' | 'failed' | 'cancelled',
+    status: 'waiting_upload' | 'queued' | 'uploading' | 'extracting' | 'awaiting_password' | 'ready_for_review' | 'approved' | 'failed' | 'cancelled',
     documentId?: string,
     errorMessage?: string,
   ) => {
@@ -780,7 +787,7 @@ export function ExtractPage() {
         const timeoutId = window.setTimeout(() => {
           timeoutReached.current = true;
           controller.abort();
-        }, 90_000);
+        }, EXTRACTION_TIMEOUT_MS);
 
         let currentDocId = nextItem.documentId || '';
 
@@ -821,11 +828,14 @@ export function ExtractPage() {
 
           await persistSessionItem(nextItem, 'extracting', currentDocId);
           updateQueueItem(nextItem.id, { status: 'extracting', progress: nextItem.source === 'upload' ? 45 : 25 });
+          const pdfPassword = nextItem.pdfPasswordDraft;
+          if (pdfPassword) updateQueueItem(nextItem.id, { pdfPasswordDraft: undefined });
           const result = await processDocumentExtraction(
             currentDocId,
             nextItem.category,
             controller.signal,
             nextItem.category === 'ITR1' || nextItem.category === 'ITR2' ? nextItem.assessmentYear : undefined,
+            pdfPassword,
           );
 
           updateQueueItem(nextItem.id, { status: 'saving', progress: 92 });
@@ -901,13 +911,38 @@ export function ExtractPage() {
           }
 
           const detail = error instanceof Error ? error.message : 'Something went wrong while processing this file.';
+          if (error instanceof ExtractionRequestError && error.code === 'AWAITING_PASSWORD') {
+            const passwordMessage = 'This PDF is password-protected. Enter its password to retry. The password is used for this attempt only and is not saved in the review session.';
+            try {
+              await persistSessionItem(nextItem, 'awaiting_password', currentDocId || undefined, passwordMessage);
+            } catch (sessionError) {
+              console.warn('Could not persist the password-required review item.', sessionError);
+              setNoticeMessage({ kind: 'warning', text: 'The password prompt is visible, but its queue status could not be saved. Keep this page open and retry after the connection is restored.' });
+            }
+            updateQueueItem(nextItem.id, {
+              status: 'awaitingPassword',
+              progress: 0,
+              documentId: currentDocId || nextItem.documentId,
+              error: passwordMessage,
+              pdfPasswordDraft: undefined,
+            });
+            emitToast({
+              kind: 'warning',
+              title: 'PDF password required',
+              message: `${nextItem.fileName}: enter its password to continue.`,
+              eventType: 'extraction.password_required',
+              entityType: currentDocId ? 'document' : null,
+              entityId: currentDocId || null,
+            });
+            continue;
+          }
           const isConnectivity = /unavailable|could not be reached|connection|timed out|timeout/i.test(detail);
           if (!navigator.onLine || isConnectivity) {
             setConnectionState(navigator.onLine ? 'reconnecting' : 'offline');
           }
 
           const statusMessage = timeoutReached.current
-            ? 'Timeout: processing took longer than 90 seconds. The original file is safe in private storage; retry when ready.'
+            ? `Timeout: processing took longer than ${Math.round(EXTRACTION_TIMEOUT_MS / 1000)} seconds. The original file is safe in private storage; retry when ready.`
             : /maintenance|temporarily unavailable|HTTP 503/i.test(detail)
               ? `Service temporarily unavailable. ${currentDocId ? 'Your original file is safe in private storage. ' : ''}Please retry shortly.`
               : currentDocId && nextItem.source === 'upload'
@@ -1192,6 +1227,10 @@ export function ExtractPage() {
     if (connectionState === 'offline') return;
     const target = queueRef.current.find((item) => item.id === id);
     if (!target) return;
+    if (target.status === 'awaitingPassword' && !target.pdfPasswordDraft) {
+      setNoticeMessage({ kind: 'warning', text: 'Enter the PDF password before continuing this extraction.' });
+      return;
+    }
     if (target.source === 'upload' && !target.localFile) {
       setNoticeMessage({ kind: 'warning', text: 'Select this local file again before retrying; the app cannot restore a file that was not uploaded.' });
       return;
@@ -1219,7 +1258,7 @@ export function ExtractPage() {
       setNoticeMessage({ kind: 'warning', text: 'Keep this queue until every review is approved or the session is cancelled.' });
       return;
     }
-    setQueue((prev) => prev.filter((item) => item.status !== 'done' && item.status !== 'error' && item.status !== 'canceled'));
+    setQueue((prev) => prev.filter((item) => item.status !== 'done' && item.status !== 'error' && item.status !== 'awaitingPassword' && item.status !== 'canceled'));
     if (activeResultItem && activeResultItem.status === 'done') {
       setActiveResultId('');
     }
@@ -1881,7 +1920,7 @@ export function ExtractPage() {
                       ? `Processing ${activeItem.fileName}`
                       : finishedItems.some((item) => item.status === 'done')
                         ? 'Queue complete'
-                        : finishedItems.some((item) => item.status === 'error')
+                        : finishedItems.some((item) => item.status === 'error' || item.status === 'awaitingPassword')
                           ? 'Needs attention'
                           : 'Ready when you are'}
                   </b>
@@ -1889,7 +1928,7 @@ export function ExtractPage() {
                     {activeItem
                       ? `${queuedItems.length} waiting in queue · handled by the secure backend`
                       : queue.length > 0
-                        ? `${finishedItems.filter((i) => i.status === 'done').length} done · ${finishedItems.filter((i) => i.status === 'error').length} failed`
+                        ? `${finishedItems.filter((i) => i.status === 'done').length} done · ${finishedItems.filter((i) => i.status === 'error').length} failed · ${finishedItems.filter((i) => i.status === 'awaitingPassword').length} password needed`
                         : 'Select one or more files on the left to start extraction.'}
                   </small>
                 </div>
@@ -2003,6 +2042,21 @@ export function ExtractPage() {
                                   : item.error || 'Canceled'}
                               </small>
                             </div>
+                            {item.status === 'awaitingPassword' && (
+                              <div className="extract-password-retry">
+                                <label>
+                                  PDF password
+                                  <input
+                                    type="password"
+                                    autoComplete="off"
+                                    value={item.pdfPasswordDraft || ''}
+                                    onChange={(event) => updateQueueItem(item.id, { pdfPasswordDraft: event.target.value })}
+                                    aria-label={`PDF password for ${item.fileName}`}
+                                  />
+                                </label>
+                                <small>The password is sent for this attempt only; it is not saved in the review session.</small>
+                              </div>
+                            )}
                             {item.status === 'done' ? (
                               <button
                                 type="button"
@@ -2018,10 +2072,12 @@ export function ExtractPage() {
                                 type="button"
                                 className="btn xs"
                                 onClick={() => retryQueueItem(item.id)}
-                                disabled={connectionState === 'offline' || (item.source === 'upload' && !item.localFile)}
+                                disabled={connectionState === 'offline'
+                                  || (item.source === 'upload' && !item.localFile)
+                                  || (item.status === 'awaitingPassword' && !item.pdfPasswordDraft)}
                                 title={item.source === 'upload' && !item.localFile ? 'Select the original local file again before retrying.' : undefined}
                               >
-                                Retry
+                                {item.status === 'awaitingPassword' ? 'Continue' : 'Retry'}
                               </button>
                             )}
                           </div>

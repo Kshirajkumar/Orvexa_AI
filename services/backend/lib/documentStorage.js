@@ -111,7 +111,7 @@ async function saveGeneratedDocument({
 }) {
   if (!['Extracted', 'Generated'].includes(category)) throw new Error('Generated document category is invalid.');
   if (!Buffer.isBuffer(content) || !content.length) throw new Error('Generated document content is empty.');
-  if (!['Extracted', 'Generated'].includes(status)) throw new Error('Generated document status is invalid.');
+  if (!['Extracted', 'Generated', 'Verified'].includes(status)) throw new Error('Generated document status is invalid.');
   const createdAt = requestedCreatedAt ? new Date(requestedCreatedAt) : new Date();
   if (Number.isNaN(createdAt.getTime())) throw new Error('Generated document creation date is invalid.');
   const id = documentId || crypto.randomUUID();

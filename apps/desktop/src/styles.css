@@ -5556,6 +5556,12 @@ html[data-theme="dark"] .brand-logo-dark{opacity:1;transform:scale(1)}
 .extract-queue-item.done>.ic{color:var(--green)}
 .extract-queue-item.error{border-color:color-mix(in srgb,var(--red) 35%,var(--line));background:color-mix(in srgb,var(--red) 6%,var(--panel))}
 .extract-queue-item.error>.ic{color:var(--red)}
+.extract-queue-item.awaitingPassword{flex-wrap:wrap;border-color:color-mix(in srgb,var(--amber) 38%,var(--line))}
+.extract-queue-item.awaitingPassword>.ic{color:var(--amber)}
+.extract-password-retry{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px;flex:1 0 100%;padding-left:22px}
+.extract-password-retry label{display:grid;gap:4px;color:var(--tx2);font-size:10px;font-weight:700}
+.extract-password-retry input{width:100%;min-width:0}
+.extract-password-retry small{grid-column:1/-1;color:var(--tx3);font-size:9px}
 .extract-queue-item.canceled>.ic{color:var(--amber)}
 .extract-queue-item.viewing{border-color:var(--blue);box-shadow:0 0 0 1px color-mix(in srgb,var(--blue) 35%,transparent)}
 .queue-order{width:18px;height:18px;border-radius:50%;display:grid;place-items:center;background:var(--card2);color:var(--tx2);font-size:9.5px;font-weight:700;flex:none}

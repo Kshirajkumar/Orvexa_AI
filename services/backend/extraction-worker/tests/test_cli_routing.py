@@ -2,10 +2,13 @@
 
 import tempfile
 import unittest
+import os
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
-from extraction_worker.cli import run_extraction
+from extraction_worker.cli import main, run_extraction
 from extraction_worker.extractors.digital_pdf import PdfPasswordRequiredError
 from extraction_worker.models import CanonicalRecord, SourceLocation, ValidationEntry
 
@@ -103,6 +106,24 @@ class CliRoutingTests(unittest.TestCase):
             ocr.assert_not_called()
         finally:
             input_path.unlink(missing_ok=True)
+
+    def test_cli_consumes_pdf_password_from_ephemeral_environment(self) -> None:
+        output = StringIO()
+        with patch.dict(os.environ, {"ORVEXA_PDF_PASSWORD": "attempt-only-password"}):
+            with patch("extraction_worker.cli.run_extraction", return_value={"pipeline_state": "EXTRACTED"}) as run:
+                with redirect_stdout(output):
+                    exit_code = main([
+                        "--input", "source.pdf",
+                        "--doc-id", "doc",
+                        "--client-id", "client",
+                        "--firm-id", "firm",
+                        "--fy", "2025-26",
+                        "--ay", "2026-27",
+                    ])
+                self.assertNotIn("ORVEXA_PDF_PASSWORD", os.environ)
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(run.call_args.kwargs["pdf_password"], "attempt-only-password")
 
 
 if __name__ == "__main__":

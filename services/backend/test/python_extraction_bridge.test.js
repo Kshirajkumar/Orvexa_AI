@@ -25,6 +25,23 @@ test('buildIsolatedWorkerEnv strips Supabase, database, and AI secrets', () => {
   }
 });
 
+test('PDF password is passed only as a bounded one-run worker environment value', async () => {
+  const env = buildIsolatedWorkerEnv('one-run-password');
+  assert.equal(env.ORVEXA_PDF_PASSWORD, 'one-run-password');
+  assert.equal(buildIsolatedWorkerEnv('').ORVEXA_PDF_PASSWORD, undefined);
+  await assert.rejects(
+    runPythonExtractionWorker({
+      buffer: Buffer.from('%PDF-1.7'),
+      fileName: 'locked.pdf',
+      docId: 'doc-locked',
+      clientId: 'client',
+      firmId: 'firm',
+      pdfPassword: 'x'.repeat(257),
+    }),
+    error => error.code === 'INVALID_PDF_PASSWORD' && error.status === 400,
+  );
+});
+
 test('Node -> Python bridge extracts AIS JSON deterministically end-to-end', async () => {
   const aisPayload = JSON.stringify({
     ais: {
@@ -45,9 +62,21 @@ test('Node -> Python bridge extracts AIS JSON deterministically end-to-end', asy
 
   assert.equal(result.pipeline_state, 'EXTRACTED');
   assert.equal(result.doc_type, 'ais_json');
-  const mapped = canonicalResultToExtractionPayload(result);
+  const mapped = canonicalResultToExtractionPayload(result, 'IncomeTax');
   assert.equal(mapped.extractedData.pan, 'ABCPE1234F');
-  assert.equal(mapped.extractedData.tds_total, 150000);
+  assert.equal(mapped.extractedData.official_sections.tds_entries[0].tds_deposited, 150000);
+});
+
+test('worker fields are adapted into supported Form 16 and bank statement contracts', () => {
+  const form16 = canonicalResultToExtractionPayload({
+    records: [{ field: 'pan', value: 'ABCDE1234F', source: { page: 1, text: 'PAN ABCDE1234F' } }],
+  }, 'Form16');
+  assert.equal(form16.extractedData.employee_pan, 'ABCDE1234F');
+
+  const bank = canonicalResultToExtractionPayload({
+    records: [{ field: 'rows', value: [{ Date: '2025-04-01', Amount: 100 }], source: { page: null, text: '2 rows' } }],
+  }, 'BankStatement');
+  assert.deepEqual(bank.extractedData.transactions, [{ Date: '2025-04-01', Amount: 100 }]);
 });
 
 test('Node -> Python bridge quarantines disguised executable renamed to .pdf', async () => {
