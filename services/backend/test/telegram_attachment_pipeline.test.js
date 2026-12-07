@@ -704,9 +704,12 @@ test('Cloud document endpoints download only owned private objects and expose th
   const [storedDocument] = tables.documents_metadata.splice(0);
   const emptyTreeResponse = await fetch(`${baseUrl}/clients/${clientId}/documents/tree`);
   assert.equal(emptyTreeResponse.status, 200);
+  const currentDate = new Date();
+  const currentYear = String(currentDate.getUTCFullYear());
+  const currentMonth = new Intl.DateTimeFormat('en-US', { month: 'long', timeZone: 'UTC' }).format(currentDate);
   const emptyMonth = (await emptyTreeResponse.json()).data.entries
-    .find(entry => entry.name === '2026')
-    ?.children.find(entry => entry.name === 'October');
+    .find(entry => entry.name === currentYear)
+    ?.children.find(entry => entry.name === currentMonth);
   assert.deepEqual(emptyMonth?.children.map(entry => entry.name), ['Raw', 'Extracted', 'Generated']);
   assert.equal(uploadedObjects.length, 0);
   tables.documents_metadata.push(storedDocument);
@@ -732,7 +735,15 @@ test('Cloud document endpoints download only owned private objects and expose th
   const uploadedAt = new Date(uploadedDocument.created_at);
   const uploadedYear = String(uploadedAt.getUTCFullYear());
   const uploadedMonth = new Intl.DateTimeFormat('en-US', { month: 'long', timeZone: 'UTC' }).format(uploadedAt);
-  assert.ok(uploadedObjects[0].key.includes(`/${uploadedYear}/${uploadedMonth}/Raw/`));
+  assert.equal(uploadedObjects[0].key, `${ownerId}/${clientId}/${uploadedYear}/${uploadedMonth}/Raw/${uploadedDocument.id}_staff-upload.pdf`);
+  const uploadedTreeResponse = await fetch(`${baseUrl}/clients/${clientId}/documents/tree`);
+  const uploadedTree = await uploadedTreeResponse.json();
+  const uploadedRawFiles = uploadedTree.data.entries
+    .find(entry => entry.name === uploadedYear)
+    ?.children.find(entry => entry.name === uploadedMonth)
+    ?.children.find(entry => entry.name === 'Raw')
+    ?.children;
+  assert.ok(uploadedRawFiles.some(entry => entry.name === 'staff-upload.pdf'));
   assert.equal(uploadedDocument.storage_bucket, 'taxflow-intake');
   assert.equal(uploadedDocument.vault_path, undefined);
 

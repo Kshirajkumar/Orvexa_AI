@@ -56,9 +56,8 @@ function addCloudDocumentToTree(entries, document) {
   }
 }
 
-function addClientFoldersToTree(entries, createdAt) {
-  const date = new Date(createdAt);
-  if (Number.isNaN(date.getTime())) throw new Error('Client creation date is invalid.');
+function addClientFoldersToTree(entries) {
+  const date = new Date();
   const year = String(date.getUTCFullYear());
   const month = new Intl.DateTimeFormat('en-US', { month: 'long', timeZone: 'UTC' }).format(date);
   let yearEntry = entries.find(entry => entry.type === 'folder' && entry.name === year);
@@ -532,7 +531,7 @@ router.get('/:id/documents/tree', async (req, res) => {
     let client;
     if (isConnected && supabase) {
       const { data, error } = await supabase.from('clients')
-        .select('id, name, created_at')
+        .select('id, name')
         .eq('id', req.params.id)
         .eq('user_id', req.user.id)
         .is('deletion_requested_at', null)
@@ -569,7 +568,7 @@ router.get('/:id/documents/tree', async (req, res) => {
     }
 
     const entries = [];
-    addClientFoldersToTree(entries, client.created_at);
+    addClientFoldersToTree(entries);
     for (const document of documents) addCloudDocumentToTree(entries, document);
     return res.json({
       success: true,
