@@ -123,7 +123,7 @@ function normalizeLabel(label) {
     .trim();
 }
 
-function canonicalizeFields(data, category) {
+function canonicalizeFields(data, category, fieldSourceLabels = {}) {
   const aliases = FIELD_ALIASES[category] || {};
   const fields = {};
   const extraFields = {};
@@ -135,12 +135,16 @@ function canonicalizeFields(data, category) {
     const entry = {
       value,
       normalized_value: value,
-      raw_label: rawKey,
+      raw_label: fieldSourceLabels[rawKey] || rawKey,
       raw_text: typeof value === 'string' ? value : null,
       confidence: null,
       page: null,
       status: value === null ? 'not_present' : 'found',
-      normalization_rule: canonicalPath === rawKey ? null : `${category}.aliases.v1`,
+      normalization_rule: canonicalPath !== rawKey
+        ? `${category}.aliases.v1`
+        : fieldSourceLabels[rawKey] && fieldSourceLabels[rawKey] !== rawKey
+          ? `${category}.database-aliases.v1`
+          : null,
     };
 
     if (aliases[normalized] || canonicalPath.includes('.') || KNOWN_FIELDS[category]?.has(rawKey) || KNOWN_FIELDS[category]?.has(canonicalPath)) {
@@ -245,8 +249,10 @@ function buildExtractionEnvelope({
   mimeType = null,
   sizeBytes = null,
   sha256 = null,
+  fieldSourceLabels = {},
+  aliasMappings = [],
 }) {
-  const canonical = canonicalizeFields(data, category);
+  const canonical = canonicalizeFields(data, category, fieldSourceLabels);
   const filingCanonical = ['IncomeTax', 'ITR1', 'ITR2', 'Form16'].includes(category)
     ? canonicalizeFilingData(data)
     : null;
@@ -273,6 +279,7 @@ function buildExtractionEnvelope({
     provider_raw: providerRaw,
     confidence_source: confidenceSource,
     normalization_events: canonical.normalization_events,
+    alias_mappings: Array.isArray(aliasMappings) ? aliasMappings : [],
   };
 
   for (const [path, confidence] of Object.entries(fieldConfidence || {})) {

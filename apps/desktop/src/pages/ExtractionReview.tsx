@@ -3,8 +3,10 @@ import { Icon } from '../components/Icon';
 import { useAppState, useDispatch } from '../state/store';
 import {
   approveInvoiceReview,
+  fetchActiveExtractionReviewSession,
   fetchDocumentPreview,
   InvoiceReviewError,
+  updateExtractionReviewSessionItem,
   verifyDocumentExtraction,
   type InvoiceDuplicate,
 } from '../lib/api';
@@ -51,6 +53,8 @@ export function ExtractionReviewPage() {
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [previewUrl, setPreviewUrl] = useState('');
   const [previewType, setPreviewType] = useState('');
+  const [sourceText, setSourceText] = useState('');
+  const [sourceTextTooLarge, setSourceTextTooLarge] = useState(false);
   const [loadingFile, setLoadingFile] = useState(true);
   const [fileError, setFileError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -72,6 +76,67 @@ export function ExtractionReviewPage() {
   const fieldEvidence = review.fieldEvidence || {};
   const activeEvidence = activeFieldKey ? fieldEvidence[activeFieldKey] : undefined;
 
+  async function completeSessionReview(successMessage: string) {
+    if (!review.reviewSessionId || !review.reviewSessionItemId) {
+      emitToast({ kind: 'success', title: 'Review approved', message: successMessage, eventType: 'extraction.review_approved', entityType: 'document', entityId: review.documentId });
+      window.setTimeout(() => {
+        dispatch({ type: 'CLEAR_EXTRACTION_REVIEW' });
+        dispatch({ type: 'GO', page: 'extract' });
+      }, 650);
+      return;
+    }
+
+    try {
+      await updateExtractionReviewSessionItem(review.reviewSessionId, review.reviewSessionItemId, { status: 'approved' });
+      const session = await fetchActiveExtractionReviewSession();
+      const next = session?.items.find((item) => item.status === 'ready_for_review'
+        && item.document_id && item.document?.extracted_data);
+      if (session && next?.document_id && next.document?.extracted_data) {
+        const envelope = next.extractionEnvelope;
+        const evidence = Object.fromEntries(Object.entries(envelope?.fields || {}).flatMap(([key, field]) => {
+          if (!field || typeof field !== 'object') return [];
+          return [[key, {
+            page: field.page ?? null,
+            quote: field.raw_text ?? null,
+            bbox: field.bbox ?? null,
+            method: field.method ?? null,
+          }]];
+        }));
+        const warnings = Array.isArray(envelope?.warnings)
+          ? envelope.warnings.map((warning) => typeof warning === 'string'
+            ? warning
+            : String(warning && typeof warning === 'object' && warning.message ? warning.message : 'Extraction warning'))
+          : [];
+        dispatch({
+          type: 'OPEN_EXTRACTION_REVIEW',
+          payload: {
+            documentId: next.document_id,
+            clientId: session.client_id,
+            fileName: next.file_name,
+            category: next.category,
+            extractedData: next.document.extracted_data,
+            reviewWarnings: warnings,
+            reviewScore: envelope?.overall_score?.review_score ?? null,
+            fieldEvidence: evidence,
+            reviewSessionId: session.id,
+            reviewSessionItemId: next.id,
+          },
+        });
+        emitToast({ kind: 'success', title: 'Next document ready', message: `${next.file_name} is ready for review.`, eventType: 'extraction.review_advanced', entityType: 'document', entityId: next.document_id });
+        return;
+      }
+
+      dispatch({ type: 'CLEAR_EXTRACTION_REVIEW' });
+      dispatch({ type: 'GO', page: 'extract' });
+      emitToast({ kind: 'success', title: 'Review saved', message: successMessage, eventType: 'extraction.review_approved', entityType: 'document', entityId: review.documentId });
+    } catch (error) {
+      setApproved(true);
+      setPendingSave(false);
+      setMessage(`The document was approved, but the saved review queue could not be advanced: ${error instanceof Error ? error.message : 'Session update failed.'} Your approved document is unchanged; reload the Extraction page to resume.`);
+      emitToast({ kind: 'warning', title: 'Approval saved; queue needs refresh', message: 'The reviewed document was saved, but the durable queue status needs to be refreshed.', eventType: 'extraction.review_session_sync_failed', entityType: 'document', entityId: review.documentId });
+    }
+  }
+
   useEffect(() => {
     const initialFields = review.extractedData || {};
     setFields(initialFields);
@@ -85,6 +150,8 @@ export function ExtractionReviewPage() {
     setFileError('');
     setPreviewUrl('');
     setPreviewType('');
+    setSourceText('');
+    setSourceTextTooLarge(false);
     if (!review.documentId) {
       setLoadingFile(false);
       setFileError('No extraction document was selected.');
@@ -93,11 +160,18 @@ export function ExtractionReviewPage() {
 
     const controller = new AbortController();
     let objectUrl = '';
-    fetchDocumentPreview(review.documentId, controller.signal).then(blob => {
+    fetchDocumentPreview(review.documentId, controller.signal).then(async blob => {
       if (controller.signal.aborted) return;
       objectUrl = URL.createObjectURL(blob);
       setPreviewUrl(objectUrl);
       setPreviewType(blob.type || 'application/octet-stream');
+      if (blob.type === 'text/csv' || blob.type === 'application/json') {
+        if (blob.size > 1_000_000) {
+          setSourceTextTooLarge(true);
+        } else {
+          setSourceText(await blob.text());
+        }
+      }
     }).catch(error => {
       if (error?.name !== 'AbortError') setFileError(error?.message || 'The original file could not be opened.');
     }).finally(() => {
@@ -173,11 +247,7 @@ export function ExtractionReviewPage() {
         setApproved(true);
         setPendingSave(false);
         setMessage(result.message || 'Invoice and review history saved successfully.');
-        emitToast({ kind: 'success', title: 'Review approved', message: result.message || 'Invoice data and review history were saved successfully.', eventType: 'extraction.review_approved', entityType: 'document', entityId: review.documentId });
-        window.setTimeout(() => {
-          dispatch({ type: 'CLEAR_EXTRACTION_REVIEW' });
-          dispatch({ type: 'GO', page: 'extract' });
-        }, 650);
+        await completeSessionReview(result.message || 'Invoice data and review history were saved successfully.');
         return;
       }
 
@@ -185,11 +255,7 @@ export function ExtractionReviewPage() {
       if (!result?.success) throw new Error('The reviewed extraction could not be saved.');
       setApproved(true);
       setMessage('Reviewed data saved to the client record.');
-      emitToast({ kind: 'success', title: 'Review saved', message: 'Reviewed data was saved to the client record.', eventType: 'extraction.review_approved', entityType: 'document', entityId: review.documentId });
-      window.setTimeout(() => {
-        dispatch({ type: 'CLEAR_EXTRACTION_REVIEW' });
-        dispatch({ type: 'GO', page: 'extract' });
-      }, 650);
+      await completeSessionReview('Reviewed data was saved to the client record.');
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Approval failed. Please try again.');
       emitToast({ kind: 'error', title: 'Review could not be saved', message: error instanceof Error ? error.message : 'Approval failed. Please try again.', eventType: 'extraction.review_failed', entityType: 'document', entityId: review.documentId });
@@ -355,7 +421,11 @@ export function ExtractionReviewPage() {
                     )}
                   </div>
                 )
-                  : <div className="review-empty"><Icon name="file" size={21} /><b>Preview is not available</b><span>This file type is securely stored, but cannot be rendered inside the review panel.</span></div>}
+                  : previewType === 'text/csv' || previewType === 'application/json'
+                    ? sourceTextTooLarge
+                      ? <div className="review-empty"><Icon name="file" size={21} /><b>Source preview is too large</b><span>Download the original file to compare it with the extracted data.</span><a className="btn sm" href={previewUrl} download={review.fileName}>Download original</a></div>
+                      : <pre className="review-source-text">{sourceText}</pre>
+                    : <div className="review-empty"><Icon name="file" size={21} /><b>Preview is not available</b><span>This file type is securely stored but cannot be rendered here. Download the original to compare it with extracted fields.</span><a className="btn sm" href={previewUrl} download={review.fileName}>Download original</a></div>}
         </div>
       </section>
     </div>

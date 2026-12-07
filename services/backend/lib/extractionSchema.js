@@ -48,8 +48,15 @@ function getExtractionPrompt(category, assessmentYear = ASSESSMENT_YEAR) {
   return `Extract the visible information from this document. ${accuracyInstruction}\n${JSON.stringify(promptShape(schema), null, 2)}\n\nRules: preserve names, identifiers, dates, and amounts as shown; do not calculate, infer, normalize, or invent missing values. Use null for unreadable or absent scalar values and empty arrays/objects when no entries are present. Represent amounts and counts as JSON numbers without separators, and identifiers such as PAN, GSTIN, IFSC, invoice numbers, and HSN codes as strings to preserve leading zeroes. Use YYYY-MM-DD dates only when the full date is unambiguous; otherwise preserve the visible date text. Put each line item in line_items with its visible description and values. Confidence must reflect uncertainty in reading the source, not tax correctness.${officialGuide}`;
 }
 
-function getCategoryUserPrompt(category, { assessmentYear = ASSESSMENT_YEAR, clientName = '' } = {}) {
+function getCategoryUserPrompt(category, { assessmentYear = ASSESSMENT_YEAR, clientName = '', fieldAliases = new Map() } = {}) {
   const norm = normalizeCategory(category);
+  const aliasGuide = [...(fieldAliases || new Map()).values()]
+    .slice(0, 100)
+    .map(alias => `${alias.aliasLabel} => ${alias.canonicalField}`)
+    .join('\n');
+  const aliasInstruction = aliasGuide
+    ? `\n\nSOURCE LABEL ALIASES (map only exact same-meaning labels to these canonical fields; do not infer a mapping):\n${aliasGuide}`
+    : '';
   if (norm === 'ITR1' || norm === 'ITR2' || norm === 'IncomeTax') {
     return `Document type: ${norm === 'ITR2' ? 'ITR-2' : 'ITR-1'} (filed return or ITR-V acknowledgement)\n` +
       `Assessment year expected: ${assessmentYear}\n` +
@@ -64,15 +71,15 @@ function getCategoryUserPrompt(category, { assessmentYear = ASSESSMENT_YEAR, cli
       `OFFICIAL SECTIONS: also return official_sections as an object keyed by the visible AY ${assessmentYear} ITR schedule/section name. Preserve visible values and nested rows; use null for unreadable values and do not calculate totals.\n` +
       `LINE ITEMS: employers (name, tan, gross_salary, tds), tds_entries (deductor_name, deductor_tan, amount_paid, tds_deducted), bank_accounts (bank_name, ifsc, account_last4)\n\n` +
       `For an ITR-1 return mark the ITR-2 ONLY fields as status "missing".\n\n` +
-      getExtractionPrompt(norm, assessmentYear);
+      getExtractionPrompt(norm, assessmentYear) + aliasInstruction;
   }
   if (norm === 'Form16') {
     return `Document type: Form 16 Assessment year expected: ${assessmentYear}\n` +
       `Return: employer_name, employer_tan, employer_pan, employee_name, employee_pan, financial_year, assessment_year, certificate_number, gross_salary, allowances_exempt_u_s_10, standard_deduction, professional_tax, income_from_salary, ded_80c, ded_80ccd_1b, ded_80d, other_chapter_vi_a_total, total_taxable_income, tax_on_total_income, rebate_87a, health_and_education_cess, total_tax_payable, tds_deducted_total, quarterly_tds (quarter, receipt_number, amount_paid, tds_deducted, deposited).\n` +
       `If Part A and Part B are both present, read both. If only one is present, mark the other part's fields missing and add a warning.\n\n` +
-      getExtractionPrompt(norm, assessmentYear);
+      getExtractionPrompt(norm, assessmentYear) + aliasInstruction;
   }
-  return getExtractionPrompt(norm, ASSESSMENT_YEAR);
+  return getExtractionPrompt(norm, ASSESSMENT_YEAR) + aliasInstruction;
 }
 
 function parseBoundedJsonObject(rawText) {

@@ -18,6 +18,7 @@ const router = express.Router();
 const { supabase, isConnected } = require('../db/supabase');
 const { getGeminiConfig } = require('../lib/aiProvider');
 const {
+  EXTRACTION_SCHEMAS,
   validateExtractionData,
   SUPPORTED_EXTRACTION_CATEGORIES,
 } = require('../lib/extractionSchema');
@@ -25,10 +26,21 @@ const { getOwnedClientIds } = require('../lib/ownership');
 const { isItrCategory, assertSupportedAssessmentYear } = require('../lib/filingWorkflow');
 const { downloadDocument, isOwnedDocumentObject } = require('../lib/documentStorage');
 const { saveInvoiceExport } = require('../lib/invoiceExport');
+const { saveReviewedExtractionArtifact } = require('../lib/reviewedExtractionArtifact');
 const { compareExtractionVersions } = require('../lib/extractionVersioning');
 const { startExtractionRun, finishExtractionRun } = require('../lib/extractionRuns');
 const { validateExtractedDataQuality } = require('../lib/extractionValidation');
 const { fetchWithRetry } = require('../lib/providerRequest');
+const { getWorkerDisposition } = require('../lib/hybridExtraction');
+const {
+  getExtractionAliases,
+  mapExtractionFields,
+  normalizePracticeAlias,
+} = require('../lib/extractionAliases');
+const REVIEW_SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const REVIEW_SESSION_STATUSES = new Set([
+  'waiting_upload', 'queued', 'uploading', 'extracting', 'ready_for_review', 'approved', 'failed', 'cancelled',
+]);
 const {
   saveExtractionVersion,
   processDocumentExtraction,
@@ -38,6 +50,319 @@ const {
   canonicalResultToExtractionPayload,
   runPythonExtractionWorker,
 } = require('../lib/pythonExtractionBridge');
+
+router.get('/aliases', async (req, res) => {
+  const category = typeof req.query.category === 'string' ? req.query.category : '';
+  try {
+    if (!isConnected || !supabase) {
+      return res.status(503).json({ success: false, message: 'Field aliases require the configured cloud database.' });
+    }
+    const aliases = await getExtractionAliases(req.user.id, category, supabase);
+    return res.json({
+      success: true,
+      data: {
+        aliases: [...aliases.values()].map(alias => ({
+          id: alias.id || null,
+          aliasLabel: alias.aliasLabel,
+          canonicalField: alias.canonicalField,
+          source: alias.source,
+        })),
+        canonicalFields: Object.keys(EXTRACTION_SCHEMAS[category]?.properties || {}),
+      },
+    });
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/aliases', async (req, res) => {
+  if (!isConnected || !supabase) {
+    return res.status(503).json({ success: false, message: 'Field aliases require the configured cloud database.' });
+  }
+  try {
+    const alias = normalizePracticeAlias(req.body || {});
+    const { data: existing, error: lookupError } = await supabase.from('extraction_field_aliases')
+      .select('id')
+      .eq('owner_user_id', req.user.id)
+      .eq('category', alias.category)
+      .eq('normalized_alias', alias.normalizedAlias)
+      .maybeSingle();
+    if (lookupError) throw lookupError;
+
+    const query = existing
+      ? supabase.from('extraction_field_aliases').update({
+        alias_label: alias.aliasLabel,
+        canonical_field: alias.canonicalField,
+        updated_at: new Date().toISOString(),
+      }).eq('id', existing.id).eq('owner_user_id', req.user.id)
+      : supabase.from('extraction_field_aliases').insert({
+        owner_user_id: req.user.id,
+        created_by: req.user.id,
+        category: alias.category,
+        alias_label: alias.aliasLabel,
+        normalized_alias: alias.normalizedAlias,
+        canonical_field: alias.canonicalField,
+      });
+    const { data, error } = await query.select('id, alias_label, category, canonical_field').single();
+    if (error) throw error;
+    return res.status(existing ? 200 : 201).json({
+      success: true,
+      data: {
+        id: data.id,
+        aliasLabel: data.alias_label,
+        canonicalField: data.canonical_field,
+        source: 'practice',
+      },
+    });
+  } catch (error) {
+    if (error.code === '23505') {
+      return res.status(409).json({ success: false, message: 'This source label already has a practice alias.' });
+    }
+    return res.status(error.status || 500).json({ success: false, message: error.message });
+  }
+});
+
+router.delete('/aliases/:id', async (req, res) => {
+  if (!isConnected || !supabase) {
+    return res.status(503).json({ success: false, message: 'Field aliases require the configured cloud database.' });
+  }
+  try {
+    const { data, error } = await supabase.from('extraction_field_aliases')
+      .delete()
+      .eq('id', req.params.id)
+      .eq('owner_user_id', req.user.id)
+      .select('id')
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ success: false, message: 'Practice alias not found.' });
+    return res.json({ success: true });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Practice alias could not be removed.' });
+  }
+});
+
+router.get('/review-sessions/active', async (req, res) => {
+  if (!isConnected || !supabase) {
+    return res.status(503).json({ success: false, message: 'Durable review sessions require the configured cloud database.' });
+  }
+  try {
+    let { data: session, error: sessionError } = await supabase.from('extraction_review_sessions')
+      .select('id, client_id, status, created_at, updated_at')
+      .eq('user_id', req.user.id)
+      .eq('status', 'active')
+      .maybeSingle();
+    if (sessionError) throw sessionError;
+    if (!session) return res.json({ success: true, data: null });
+
+    const { data: items, error: itemsError } = await supabase.from('extraction_review_session_items')
+      .select('id, document_id, queue_order, source_kind, file_name, category, assessment_year, status, error_message')
+      .eq('session_id', session.id)
+      .order('queue_order', { ascending: true });
+    if (itemsError) throw itemsError;
+
+    const documentIds = (items || []).map(item => item.document_id).filter(Boolean);
+    let documentsById = new Map();
+    let envelopesByDocumentId = new Map();
+    const reconciledItemIds = new Set();
+    if (documentIds.length) {
+      const [{ data: documents, error: documentsError }, { data: versions, error: versionsError }] = await Promise.all([
+        supabase.from('documents_metadata')
+          .select('id, file_name, category, status, extracted_data, extraction_status, current_extraction_version')
+          .in('id', documentIds)
+          .is('deletion_requested_at', null),
+        supabase.from('extraction_versions')
+          .select('document_id, version_number, data')
+          .in('document_id', documentIds)
+          .order('version_number', { ascending: false }),
+      ]);
+      if (documentsError) throw documentsError;
+      if (versionsError) throw versionsError;
+      documentsById = new Map((documents || []).map(document => [document.id, document]));
+      for (const version of versions || []) {
+        if (!envelopesByDocumentId.has(version.document_id)) {
+          envelopesByDocumentId.set(version.document_id, version.data);
+        }
+      }
+
+      const alreadyApproved = (items || []).filter(item =>
+        item.status === 'ready_for_review' && documentsById.get(item.document_id)?.status === 'Verified');
+      for (const item of alreadyApproved) {
+        const { error: syncError } = await supabase.rpc('update_extraction_review_session_item', {
+          p_user_id: req.user.id,
+          p_session_id: session.id,
+          p_item_id: item.id,
+          p_status: 'approved',
+          p_document_id: item.document_id,
+          p_error_message: null,
+        });
+        if (syncError) throw syncError;
+        reconciledItemIds.add(item.id);
+      }
+      if (alreadyApproved.length) {
+        const refreshed = await supabase.from('extraction_review_sessions')
+          .select('id, client_id, status, created_at, updated_at')
+          .eq('user_id', req.user.id)
+          .eq('status', 'active')
+          .maybeSingle();
+        if (refreshed.error) throw refreshed.error;
+        if (!refreshed.data) return res.json({ success: true, data: null });
+        session = refreshed.data;
+      }
+    }
+
+    return res.json({
+      success: true,
+      data: {
+        ...session,
+        items: (items || []).map(item => ({
+          ...item,
+          status: reconciledItemIds.has(item.id) ? 'approved' : item.status,
+          error_message: reconciledItemIds.has(item.id) ? null : item.error_message,
+          document: item.document_id ? documentsById.get(item.document_id) || null : null,
+          extractionEnvelope: item.document_id ? envelopesByDocumentId.get(item.document_id) || null : null,
+        })),
+      },
+    });
+  } catch (error) {
+    console.error('[Extraction] Could not restore the active review session:', error.message);
+    return res.status(error.status || 503).json({
+      success: false,
+      message: 'The active extraction review session could not be restored. Your cloud documents remain unchanged.',
+    });
+  }
+});
+
+router.post('/review-sessions', async (req, res) => {
+  if (!isConnected || !supabase) {
+    return res.status(503).json({ success: false, message: 'Durable review sessions require the configured cloud database.' });
+  }
+  const clientId = req.body?.clientId;
+  if (typeof clientId !== 'string' || !REVIEW_SESSION_UUID.test(clientId)) {
+    return res.status(400).json({ success: false, message: 'A valid client ID is required to start a review session.' });
+  }
+  try {
+    const { data, error } = await supabase.rpc('start_extraction_review_session', {
+      p_user_id: req.user.id,
+      p_client_id: clientId,
+    });
+    if (error) {
+      if (error.code === 'P0002') return res.status(404).json({ success: false, message: error.message });
+      if (error.code === '23505') {
+        return res.status(409).json({ success: false, code: 'ACTIVE_REVIEW_SESSION', message: 'Finish or cancel the active review session before starting another client queue.' });
+      }
+      throw error;
+    }
+    return res.status(201).json({ success: true, data });
+  } catch (error) {
+    console.error('[Extraction] Could not start review session:', error.message);
+    return res.status(503).json({ success: false, message: 'The review session could not be started. No files were processed.' });
+  }
+});
+
+router.post('/review-sessions/:sessionId/items', async (req, res) => {
+  if (!isConnected || !supabase) {
+    return res.status(503).json({ success: false, message: 'Durable review sessions require the configured cloud database.' });
+  }
+  if (!REVIEW_SESSION_UUID.test(req.params.sessionId)) {
+    return res.status(400).json({ success: false, message: 'A valid review session ID is required.' });
+  }
+  const items = req.body?.items;
+  if (!Array.isArray(items) || items.length < 1 || items.length > 100) {
+    return res.status(400).json({ success: false, message: 'Add between 1 and 100 documents to the review session.' });
+  }
+  const normalizedItems = [];
+  for (const item of items) {
+    if (!item || typeof item.fileName !== 'string' || !item.fileName.trim() || item.fileName.length > 255
+      || !['upload', 'cloud'].includes(item.sourceKind)
+      || !SUPPORTED_EXTRACTION_CATEGORIES.includes(item.category)
+      || (item.documentId !== undefined && item.documentId !== null && !REVIEW_SESSION_UUID.test(item.documentId))
+      || (item.assessmentYear !== undefined && item.assessmentYear !== null && typeof item.assessmentYear !== 'string')) {
+      return res.status(400).json({ success: false, message: 'One or more review queue documents are invalid.' });
+    }
+    if (item.sourceKind === 'cloud' && !item.documentId) {
+      return res.status(400).json({ success: false, message: 'A cloud queue item must reference its selected document.' });
+    }
+    normalizedItems.push({
+      documentId: item.documentId || null,
+      sourceKind: item.sourceKind,
+      fileName: item.fileName.trim(),
+      category: item.category,
+      assessmentYear: item.assessmentYear || null,
+    });
+  }
+  try {
+    const { data, error } = await supabase.rpc('append_extraction_review_session_items', {
+      p_user_id: req.user.id,
+      p_session_id: req.params.sessionId,
+      p_items: normalizedItems,
+    });
+    if (error) {
+      if (error.code === 'P0002') return res.status(404).json({ success: false, message: error.message });
+      if (error.code === '22023') return res.status(400).json({ success: false, message: error.message });
+      throw error;
+    }
+    return res.status(201).json({ success: true, data: data || [] });
+  } catch (error) {
+    console.error('[Extraction] Could not append review queue items:', error.message);
+    return res.status(503).json({ success: false, message: 'The review queue could not be saved.' });
+  }
+});
+
+router.patch('/review-sessions/:sessionId/items/:itemId', async (req, res) => {
+  if (!isConnected || !supabase) {
+    return res.status(503).json({ success: false, message: 'Durable review sessions require the configured cloud database.' });
+  }
+  if (!REVIEW_SESSION_UUID.test(req.params.sessionId) || !REVIEW_SESSION_UUID.test(req.params.itemId)
+    || !REVIEW_SESSION_STATUSES.has(req.body?.status)) {
+    return res.status(400).json({ success: false, message: 'The review queue update is invalid.' });
+  }
+  const documentId = req.body?.documentId;
+  if (documentId !== undefined && documentId !== null && (typeof documentId !== 'string' || !REVIEW_SESSION_UUID.test(documentId))) {
+    return res.status(400).json({ success: false, message: 'The uploaded document reference is invalid.' });
+  }
+  try {
+    const { data, error } = await supabase.rpc('update_extraction_review_session_item', {
+      p_user_id: req.user.id,
+      p_session_id: req.params.sessionId,
+      p_item_id: req.params.itemId,
+      p_status: req.body.status,
+      p_document_id: documentId || null,
+      p_error_message: typeof req.body.errorMessage === 'string' ? req.body.errorMessage.slice(0, 1000) : null,
+    });
+    if (error) {
+      if (error.code === 'P0002') return res.status(404).json({ success: false, message: error.message });
+      if (error.code === '22023') return res.status(409).json({ success: false, message: error.message });
+      throw error;
+    }
+    return res.json({ success: true, data });
+  } catch (error) {
+    console.error('[Extraction] Could not update review queue item:', error.message);
+    return res.status(503).json({ success: false, message: 'The review queue status could not be saved.' });
+  }
+});
+
+router.delete('/review-sessions/:sessionId', async (req, res) => {
+  if (!isConnected || !supabase) {
+    return res.status(503).json({ success: false, message: 'Durable review sessions require the configured cloud database.' });
+  }
+  if (!REVIEW_SESSION_UUID.test(req.params.sessionId)) {
+    return res.status(400).json({ success: false, message: 'A valid review session ID is required.' });
+  }
+  try {
+    const { data, error } = await supabase.rpc('cancel_extraction_review_session', {
+      p_user_id: req.user.id,
+      p_session_id: req.params.sessionId,
+    });
+    if (error) {
+      if (error.code === 'P0002') return res.status(404).json({ success: false, message: error.message });
+      throw error;
+    }
+    return res.json({ success: true, data });
+  } catch (error) {
+    console.error('[Extraction] Could not cancel review session:', error.message);
+    return res.status(503).json({ success: false, message: 'The review session could not be cancelled.' });
+  }
+});
 
 /**
  * POST /api/v1/extraction/process
@@ -68,7 +393,7 @@ router.post('/process', async (req, res) => {
     } else {
       return res.status(503).json({
         success: false,
-        message: 'AI extraction is not configured in this environment. Enable a local OpenRouter key or configure the backend AI provider.',
+        message: 'Cloud extraction is unavailable in this environment. Reconnect to the configured database and extraction provider.',
       });
     }
 
@@ -100,6 +425,7 @@ router.post('/process', async (req, res) => {
     if (!SUPPORTED_EXTRACTION_CATEGORIES.includes(docCategory)) {
       return res.status(422).json({ success: false, message: `The extraction category "${docCategory}" is not supported yet.` });
     }
+    const fieldAliases = await getExtractionAliases(req.user.id, docCategory, supabase);
     if (isItrCategory(docCategory)) {
       try {
         assertSupportedAssessmentYear(doc.assessment_year);
@@ -150,94 +476,103 @@ router.post('/process', async (req, res) => {
       return res.status(409).json({ success: false, code: 'EXTRACTION_IN_PROGRESS', message: 'This document is already being extracted. Wait for the current run to finish before retrying.' });
     }
 
-    // Step 2b: Deterministic-first Tier 0 / Tier 1 / Security Gate via isolated Python worker
-    const isDeterministicEligible = [
-      'application/json',
-      'text/csv',
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      'application/vnd.ms-excel',
-    ].includes(mimeType) || ['ITR1', 'ITR2', 'Form16', 'BankStatement', 'IncomeTax'].includes(docCategory);
+    // Every format passes the isolated intake/security and deterministic worker before provider extraction.
+    try {
+      const fileBuffer = await downloadDocument(doc);
+      const workerResult = await runPythonExtractionWorker({
+        buffer: fileBuffer,
+        fileName: doc.file_name,
+        docId: doc.id,
+        clientId: doc.client_id,
+        firmId: req.user.id,
+        assessmentYear: doc.assessment_year || '2026-27',
+        category: docCategory,
+      });
+      const workerDisposition = getWorkerDisposition(workerResult);
 
-    if (isDeterministicEligible) {
-      try {
-        const fileBuffer = await downloadDocument(doc);
-        const workerResult = await runPythonExtractionWorker({
-          buffer: fileBuffer,
-          fileName: doc.file_name,
-          docId: doc.id,
-          clientId: doc.client_id,
-          firmId: req.user.id,
-          assessmentYear: doc.assessment_year || '2026-27',
-          category: docCategory,
+      if (workerDisposition === 'quarantined') {
+        await supabase.from('documents_metadata').update({
+          extraction_status: 'failed',
+          extraction_error: workerResult.error?.message || 'Document quarantined by security gate.',
+          updated_at: new Date().toISOString(),
+        }).eq('id', doc.id).eq('client_id', doc.client_id);
+        return res.status(422).json({
+          success: false,
+          code: workerResult.error?.code || 'QUARANTINED',
+          message: workerResult.error?.message || 'Document failed intake security checks.',
         });
-
-        if (workerResult.pipeline_state === 'QUARANTINED') {
-          await supabase.from('documents_metadata').update({
-            extraction_status: 'failed',
-            extraction_error: workerResult.error?.message || 'Document quarantined by security gate.',
-            updated_at: new Date().toISOString(),
-          }).eq('id', doc.id).eq('client_id', doc.client_id);
-          return res.status(422).json({
-            success: false,
-            code: workerResult.error?.code || 'QUARANTINED',
-            message: workerResult.error?.message || 'Document failed intake security checks.',
-          });
-        }
-
-        if (workerResult.pipeline_state === 'AWAITING_PASSWORD') {
-          await supabase.from('documents_metadata').update({
-            extraction_status: 'awaiting_password',
-            updated_at: new Date().toISOString(),
-          }).eq('id', doc.id).eq('client_id', doc.client_id);
-          return res.status(409).json({
-            success: false,
-            code: 'AWAITING_PASSWORD',
-            message: workerResult.error?.message || 'This PDF is password-protected.',
-          });
-        }
-
-        if (workerResult.pipeline_state === 'EXTRACTED' && Array.isArray(workerResult.records) && workerResult.records.length > 0) {
-          const mapped = canonicalResultToExtractionPayload(workerResult);
-          const qualityWarnings = validateExtractedDataQuality(mapped.extractedData, docCategory);
-          const combinedWarnings = [...mapped.reviewWarnings, ...qualityWarnings];
-          const versionResult = await saveExtractionVersion({
-            userId: req.user.id,
-            document: doc,
-            data: mapped.extractedData,
-            category: docCategory,
-            versionKind: 'deterministic',
-            fieldConfidence: mapped.fieldConfidence,
-            fieldEvidence: mapped.fieldEvidence,
-            confidenceSource: 'deterministic_worker',
-            validationWarnings: combinedWarnings,
-            supabaseClient: supabase,
-          });
-          const { data: updatedDoc, error: updateErr } = await supabase
-            .from('documents_metadata')
-            .update({
-              status: 'Extracted',
-              extraction_status: 'completed',
-              extracted_data: mapped.extractedData,
-              category: docCategory,
-              updated_at: new Date().toISOString(),
-            })
-            .eq('id', doc.id)
-            .eq('client_id', doc.client_id)
-            .select()
-            .single();
-          if (updateErr) throw updateErr;
-          return res.json({
-            success: true,
-            source: 'deterministic_worker',
-            data: updatedDoc,
-            extraction_version: versionResult?.version || null,
-            review_warnings: combinedWarnings,
-          });
-        }
-      } catch (workerError) {
-        // Log stage only (never PII) and fall through to AI fallback if deterministic path did not complete
-        console.warn(`[Extraction] Deterministic worker fallback for doc=${doc.id}: ${workerError.code || workerError.message}`);
       }
+
+      if (workerDisposition === 'awaiting_password') {
+        await supabase.from('documents_metadata').update({
+          extraction_status: 'awaiting_password',
+          updated_at: new Date().toISOString(),
+        }).eq('id', doc.id).eq('client_id', doc.client_id);
+        return res.status(409).json({
+          success: false,
+          code: 'AWAITING_PASSWORD',
+          message: workerResult.error?.message || 'This PDF is password-protected.',
+        });
+      }
+
+      if (workerDisposition === 'extracted') {
+        const mapped = canonicalResultToExtractionPayload(workerResult);
+        const aliased = mapExtractionFields(mapped.extractedData, docCategory, fieldAliases, {
+          fieldConfidence: mapped.fieldConfidence,
+          fieldEvidence: mapped.fieldEvidence,
+        });
+        mapped.extractedData = aliased.data;
+        mapped.fieldConfidence = aliased.relatedFields.fieldConfidence || {};
+        mapped.fieldEvidence = aliased.relatedFields.fieldEvidence || {};
+        try {
+          validateExtractionData(mapped.extractedData, docCategory);
+        } catch {
+          const invalidWorkerResult = new Error('The deterministic extractor returned fields outside the selected extraction profile.');
+          invalidWorkerResult.status = 502;
+          throw invalidWorkerResult;
+        }
+        const qualityWarnings = validateExtractedDataQuality(mapped.extractedData, docCategory);
+        const combinedWarnings = [...mapped.reviewWarnings, ...qualityWarnings];
+        const versionResult = await saveExtractionVersion({
+          userId: req.user.id,
+          document: doc,
+          data: mapped.extractedData,
+          category: docCategory,
+          versionKind: 'deterministic',
+          fieldConfidence: mapped.fieldConfidence,
+          fieldEvidence: mapped.fieldEvidence,
+          fieldSourceLabels: aliased.fieldSourceLabels,
+          aliasMappings: aliased.aliasMappings,
+          confidenceSource: 'deterministic_worker',
+          validationWarnings: combinedWarnings,
+          supabaseClient: supabase,
+        });
+        const { data: updatedDoc, error: updateErr } = await supabase
+          .from('documents_metadata')
+          .update({
+            status: 'Extracted',
+            extraction_status: 'completed',
+            extracted_data: mapped.extractedData,
+            category: docCategory,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', doc.id)
+          .eq('client_id', doc.client_id)
+          .select()
+          .single();
+        if (updateErr) throw updateErr;
+        return res.json({
+          success: true,
+          source: 'deterministic_worker',
+          data: updatedDoc,
+          extraction_version: versionResult?.version || null,
+          extraction_envelope: versionResult?.envelope || null,
+          review_warnings: combinedWarnings,
+        });
+      }
+    } catch (workerError) {
+      console.error(`[Extraction] Intake worker failed for doc=${doc.id}:`, workerError.message);
+      throw workerError;
     }
 
     // Step 3: Delegate execution to deep ExtractionEngine (AI fallback)
@@ -272,6 +607,7 @@ router.post('/process', async (req, res) => {
       downloadFn: downloadDocument,
       supabaseClient: supabase,
       extractionRunId,
+      fieldAliases,
     });
 
     const duration = Date.now() - startTime;
@@ -348,226 +684,14 @@ router.post('/process', async (req, res) => {
 });
 
 /**
- * POST /api/v1/extraction/save
- * Save results created directly by the desktop app without receiving an AI key.
+ * The old client-produced result endpoint is retired. Document extraction must
+ * run against the private source through the server-owned hybrid pipeline.
  */
-router.post('/save', async (req, res) => {
-  const { documentId, extractedData } = req.body || {};
-  const category = typeof req.body.category === 'string' ? req.body.category : 'General';
-  if (typeof documentId !== 'string' || !documentId.trim()) {
-    return res.status(400).json({ success: false, message: 'A document ID is required.' });
-  }
-  if (!extractedData || typeof extractedData !== 'object' || Array.isArray(extractedData)) {
-    return res.status(400).json({ success: false, message: 'Extraction results must be a JSON object.' });
-  }
-  let extractionRunId = null;
-  try {
-    validateExtractionData(extractedData, category);
-  } catch (error) {
-    return res.status(400).json({ success: false, message: error.message });
-  }
-
-  let serializedData;
-  try {
-    serializedData = JSON.stringify(extractedData);
-  } catch {
-    return res.status(400).json({ success: false, message: 'Extraction results are not valid JSON.' });
-  }
-  if (!serializedData || serializedData.length > 200_000) {
-    return res.status(413).json({ success: false, message: 'Extraction results are too large to save.' });
-  }
-
-  if (!isConnected || !supabase) {
-    return res.status(503).json({ success: false, message: 'Cloud extraction storage is unavailable. Reconnect to Supabase and try again.' });
-  }
-
-  let ownedDocument = null;
-  try {
-    const ownedClientIds = await getOwnedClientIds(req.user.id);
-    if (!ownedClientIds.length) {
-      return res.status(404).json({ success: false, message: 'This document was not found in your workspace.' });
-    }
-
-    const { data: document, error: documentError } = await supabase
-      .from('documents_metadata')
-      .select('id, client_id, client_name, file_name, file_sha256, source, category, current_extraction_version, created_at, assessment_year')
-      .eq('id', documentId.trim())
-      .in('client_id', ownedClientIds)
-      .maybeSingle();
-    if (documentError) throw documentError;
-    if (!document || document.source === 'Telegram') {
-      return res.status(404).json({ success: false, message: 'This document was not found or is not available for extraction.' });
-    }
-    ownedDocument = document;
-
-    if (isItrCategory(category)) {
-      try {
-        assertSupportedAssessmentYear(document.assessment_year);
-      } catch (assessmentYearError) {
-        return res.status(409).json({ success: false, message: `This ITR document needs a supported assessment year before saving. ${assessmentYearError.message}` });
-      }
-    }
-
-    if (document.file_sha256) {
-      const { data: duplicateDocument, error: duplicateError } = await supabase
-        .from('documents_metadata')
-        .select('id, file_name, status')
-        .eq('client_id', document.client_id)
-        .eq('file_sha256', document.file_sha256)
-        .neq('id', document.id)
-        .in('status', ['Extracted', 'Verified'])
-        .not('extracted_data', 'is', null)
-        .limit(1)
-        .maybeSingle();
-      if (duplicateError) throw duplicateError;
-      if (duplicateDocument) {
-        return res.status(409).json({
-          success: false,
-          code: 'DUPLICATE_DOCUMENT',
-          message: 'This exact document was already extracted for this client. Review the existing result instead of running another extraction.',
-          data: { existingDocumentId: duplicateDocument.id, existingFileName: duplicateDocument.file_name },
-        });
-      }
-    }
-
-    const { data: claimedDocument, error: processingError } = await supabase
-      .from('documents_metadata')
-      .update({
-        extraction_status: 'processing',
-        category,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', document.id)
-      .eq('client_id', document.client_id)
-      .or('extraction_status.is.null,extraction_status.neq.processing')
-      .select('id')
-      .maybeSingle();
-    if (processingError) throw processingError;
-    if (!claimedDocument) {
-      return res.status(409).json({ success: false, code: 'EXTRACTION_IN_PROGRESS', message: 'This document is already being extracted. Wait for the current run to finish before retrying.' });
-    }
-
-    const model = typeof req.body.model === 'string' ? req.body.model.slice(0, 200) : 'OpenRouter';
-    const inputTokens = Number.isSafeInteger(req.body.inputTokens) && req.body.inputTokens >= 0 ? req.body.inputTokens : 0;
-    const outputTokens = Number.isSafeInteger(req.body.outputTokens) && req.body.outputTokens >= 0 ? req.body.outputTokens : 0;
-    const durationMs = Number.isSafeInteger(req.body.durationMs) && req.body.durationMs >= 0 ? req.body.durationMs : 0;
-    const fieldConfidence = req.body.fieldConfidence && typeof req.body.fieldConfidence === 'object' && !Array.isArray(req.body.fieldConfidence)
-      ? req.body.fieldConfidence
-      : {};
-    const fieldEvidence = req.body.fieldEvidence && typeof req.body.fieldEvidence === 'object' && !Array.isArray(req.body.fieldEvidence)
-      ? req.body.fieldEvidence
-      : {};
-    const providerRaw = req.body.providerRaw && typeof req.body.providerRaw === 'object' && !Array.isArray(req.body.providerRaw)
-      ? req.body.providerRaw
-      : null;
-    if (providerRaw && JSON.stringify(providerRaw).length > 200_000) {
-      return res.status(413).json({ success: false, message: 'Provider metadata is too large to save.' });
-    }
-
-    extractionRunId = await startExtractionRun({
-      userId: req.user.id,
-      document,
-      provider: 'openrouter_local',
-      model,
-      schemaVersion: `${category.toLowerCase()}-v1`,
-      usageSource: 'client_reported',
-    });
-    const versionResult = await saveExtractionVersion({
-      userId: req.user.id,
-      document,
-      data: extractedData,
-      category,
-      versionKind: document.current_extraction_version ? 'ai_rerun' : 'ai',
-      providerScore: null,
-      providerRaw,
-      // Desktop-reported confidence is not independently verifiable by the server.
-      fieldConfidence: {},
-      fieldEvidence,
-      confidenceSource: 'client_reported_untrusted',
-      validationWarnings: validateExtractedDataQuality(extractedData, category),
-      extractionRunId,
-    });
-    const reviewScore = versionResult?.envelope?.overall_score?.review_score
-      ?? versionResult?.envelope?.overall_score?.computed_score
-      ?? null;
-    const { data: updatedDocument, error: updateError } = await supabase
-      .from('documents_metadata')
-      .update({
-        status: 'Extracted',
-        extracted_data: extractedData,
-        category,
-        confidence_score: reviewScore,
-      })
-      .eq('id', document.id)
-      .eq('client_id', document.client_id)
-      .select()
-      .single();
-    if (updateError) throw updateError;
-
-    try {
-      const { error: usageError } = await supabase.from('ai_usage_log').insert([{
-        client_id: document.client_id,
-        document_id: document.id,
-        operation: 'extraction',
-        model_used: `openrouter/${model}`,
-        input_tokens: inputTokens,
-        output_tokens: outputTokens,
-        cost_usd: 0,
-        duration_ms: durationMs,
-        success: true,
-        usage_source: 'client_reported',
-      }]);
-      if (usageError) throw usageError;
-    } catch (usageError) {
-      console.warn('[Extraction] Could not record local-key AI usage:', usageError.message);
-    }
-    await finishExtractionRun(extractionRunId, {
-      status: 'succeeded',
-      inputTokens,
-      outputTokens,
-      durationMs,
-    });
-
-    try {
-      const { error: rpcErr } = await supabase.rpc('increment_client_ai_calls', { cid: document.client_id });
-      if (rpcErr) console.warn('[Extraction] Could not increment client AI call count:', rpcErr.message);
-    } catch (rpcError) {
-      console.warn('[Extraction] Could not increment client AI call count:', rpcError.message);
-    }
-
-    return res.json({
-      success: true,
-      source: 'supabase',
-      message: 'Document extracted with your local OpenRouter key.',
-      data: {
-        ...updatedDocument,
-        extraction_version: versionResult?.version || null,
-        extraction_envelope: versionResult?.envelope || null,
-      },
-    });
-  } catch (error) {
-    if (ownedDocument && supabase) {
-      try {
-        await supabase.from('documents_metadata')
-          .update({ extraction_status: 'extraction_failed', updated_at: new Date().toISOString() })
-          .eq('id', ownedDocument.id)
-          .eq('client_id', ownedDocument.client_id);
-      } catch (statusError) {
-        console.warn('[Extraction] Could not record failed extraction status:', statusError.message);
-      }
-    }
-    await finishExtractionRun(extractionRunId, {
-      status: 'failed',
-      errorCode: error.status ? String(error.status) : 'LOCAL_EXTRACTION_SAVE_FAILED',
-      errorMessage: error.message,
-    });
-    console.error('[Extraction] Could not save local-key results:', error.message);
-    return res.status(Number.isInteger(error.status) ? error.status : 500).json({
-      success: false,
-      message: error.status ? error.message : 'Could not save extraction results. Try again.',
-    });
-  }
-});
+router.post('/save', (_req, res) => res.status(410).json({
+  success: false,
+  code: 'SERVER_PIPELINE_REQUIRED',
+  message: 'Client-generated extraction results are no longer accepted. Use the standard extraction pipeline.',
+}));
 
 router.post('/review', async (req, res) => {
   const { documentId, correctedData, existingInvoiceId } = req.body || {};
@@ -627,7 +751,18 @@ router.post('/review', async (req, res) => {
       throw new Error('The invoice review could not be started.');
     }
     if (review.status === 'completed') {
-      return res.json({ success: true, source: 'supabase', message: 'This invoice was already saved successfully.', data: review });
+      const reviewedArtifact = await saveReviewedExtractionArtifact({
+        userId: req.user.id,
+        documentId,
+        reviewedData: review.reviewedData,
+        reviewedBy: review.reviewedBy || req.user.email || req.user.id,
+      });
+      return res.json({
+        success: true,
+        source: 'supabase',
+        message: 'This invoice and its reviewed JSON artifact were already saved successfully.',
+        data: { ...review, reviewedArtifact },
+      });
     }
     if (!isDeepStrictEqual(correctedData, review.reviewedData)) {
       return res.status(409).json({
@@ -671,6 +806,12 @@ router.post('/review', async (req, res) => {
     });
     if (completionError) throw completionError;
     if (completed?.status !== 'completed') throw new Error('The invoice export was saved, but approval could not be finalized.');
+    const reviewedArtifact = await saveReviewedExtractionArtifact({
+      userId: req.user.id,
+      documentId,
+      reviewedData: completed.reviewedData || review.reviewedData,
+      reviewedBy: review.reviewedBy || req.user.email || req.user.id,
+    });
 
     return res.json({
       success: true,
@@ -678,14 +819,14 @@ router.post('/review', async (req, res) => {
       message: review.action === 'update'
         ? 'The existing invoice was updated. Its previous version remains in history.'
         : 'The invoice, review history, and private Extracted-folder export were saved.',
-      data: completed
+      data: { ...completed, reviewedArtifact }
     });
   } catch (error) {
     console.error(`[Extraction] Invoice review could not be finalized for ${documentId}:`, error.message);
     return res.status(Number.isInteger(error.status) ? error.status : 503).json({
       success: false,
       code: 'INVOICE_REVIEW_PENDING',
-      message: 'The invoice is not marked approved yet. Keep this review open and retry the save.'
+      message: 'Invoice approval or its private reviewed JSON artifact is not fully confirmed. Keep this review open and retry the save.'
     });
   }
 });

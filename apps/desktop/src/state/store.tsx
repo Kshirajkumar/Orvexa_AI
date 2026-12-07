@@ -46,6 +46,8 @@ export interface AppState {
       reviewWarnings?: string[];
       reviewScore?: number | null;
       fieldEvidence?: Record<string, { page?: number | null; quote?: string | null; bbox?: number[] | null; method?: string | null }>;
+      reviewSessionId?: string;
+      reviewSessionItemId?: string;
     };
     fs: { open: Set<string>; sel: string | null; q: string };
     dl: { open: Set<string> };
@@ -129,7 +131,7 @@ type Action =
   | { type: 'EX_RUN_DONE'; id: string }
   | { type: 'EX_APPROVE'; id: string }
   | { type: 'EX_EDIT_FIELD'; id: string; field: string; value: string | number }
-  | { type: 'OPEN_EXTRACTION_REVIEW'; payload: { documentId: string; clientId: string; fileName: string; category: string; extractedData: Record<string, unknown>; reviewWarnings?: string[]; reviewScore?: number | null; fieldEvidence?: Record<string, { page?: number | null; quote?: string | null; bbox?: number[] | null; method?: string | null }> } }
+  | { type: 'OPEN_EXTRACTION_REVIEW'; payload: { documentId: string; clientId: string; fileName: string; category: string; extractedData: Record<string, unknown>; reviewWarnings?: string[]; reviewScore?: number | null; fieldEvidence?: Record<string, { page?: number | null; quote?: string | null; bbox?: number[] | null; method?: string | null }>; reviewSessionId?: string; reviewSessionItemId?: string } }
   | { type: 'CLEAR_EXTRACTION_REVIEW' }
   | { type: 'FS_TOGGLE'; key: string }
   | { type: 'FS_SELECT'; id: string | null }

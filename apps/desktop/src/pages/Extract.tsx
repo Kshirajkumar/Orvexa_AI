@@ -4,14 +4,21 @@ import { useAppState, useDispatch } from '../state/store';
 import {
   fetchClientDocuments,
   fetchClientDocumentTree,
-  fetchCloudDocumentFile,
+  fetchActiveExtractionReviewSession,
+  startExtractionReviewSession,
+  appendExtractionReviewSessionItems,
+  updateExtractionReviewSessionItem,
+  cancelExtractionReviewSession,
+  fetchExtractionFieldAliases,
+  saveExtractionFieldAlias,
+  deleteExtractionFieldAlias,
   processDocumentExtraction,
-  resolveAiProvider,
   uploadDocument,
   type DocumentItem,
   type DocumentTreeEntry,
+  type ExtractionReviewSession,
+  type ExtractionFieldAlias,
 } from '../lib/api';
-import { type OpenRouterFallbackProgress } from '../lib/openRouter';
 import { emitToast } from '../lib/toast';
 import {
   CURRENT_SUPPORTED_ASSESSMENT_YEAR,
@@ -45,6 +52,8 @@ interface QueueItem {
   folderPath?: string;
   localFile?: File;
   documentId?: string;
+  reviewSessionId?: string;
+  reviewSessionItemId?: string;
   category: string;
   assessmentYear?: string;
   status: QueueItemStatus;
@@ -54,6 +63,7 @@ interface QueueItem {
   extractedData?: Record<string, unknown>;
   reviewWarnings?: string[];
   reviewScore?: number | null;
+  fieldEvidence?: Record<string, { page?: number | null; quote?: string | null }>;
   approved?: boolean;
 }
 
@@ -67,13 +77,17 @@ const CATEGORIES = [
   ['General', 'Other document'],
 ];
 
-const ALLOWED_EXTENSIONS = new Set(['pdf', 'png', 'jpg', 'jpeg', 'webp']);
+const ALLOWED_EXTENSIONS = new Set(['pdf', 'png', 'jpg', 'jpeg', 'webp', 'json', 'csv', 'xls', 'xlsx']);
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const MIME_TO_EXTENSION: Record<string, string> = {
   'application/pdf': '.pdf',
   'image/png': '.png',
   'image/jpeg': '.jpg',
   'image/webp': '.webp',
+  'application/json': '.json',
+  'text/csv': '.csv',
+  'application/vnd.ms-excel': '.xls',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
 };
 
 function getFileExtensionWithDot(fileName: string): string {
@@ -119,7 +133,7 @@ function validatePastedFile(file: File): string | null {
   const hasSupportedExt = isSupportedFileName(file.name);
   const hasSupportedMime = !mime || mime === 'application/octet-stream' || Boolean(MIME_TO_EXTENSION[mime]);
   if (!hasSupportedExt || !hasSupportedMime) {
-    return `${file.name || 'Pasted file'}: unsupported format (use PDF, PNG, JPG, JPEG, or WEBP).`;
+    return `${file.name || 'Pasted file'}: unsupported format (use PDF, PNG, JPG, JPEG, WEBP, JSON, CSV, XLS, or XLSX).`;
   }
   return null;
 }
@@ -169,7 +183,10 @@ function prettyKey(key: string) {
 
 function normalizedFileType(fileName: string): string {
   const extension = fileName.split('.').pop()?.toLowerCase() || '';
-  const types: Record<string, string> = { pdf: 'PDF', png: 'PNG', jpg: 'JPG', jpeg: 'JPEG', webp: 'WEBP' };
+  const types: Record<string, string> = {
+    pdf: 'PDF', png: 'PNG', jpg: 'JPG', jpeg: 'JPEG', webp: 'WEBP',
+    json: 'JSON', csv: 'CSV', xls: 'XLS', xlsx: 'XLSX',
+  };
   return types[extension] || 'PDF';
 }
 
@@ -181,6 +198,10 @@ function mimeTypeFromFileName(fileName: string): string {
     jpg: 'image/jpeg',
     jpeg: 'image/jpeg',
     webp: 'image/webp',
+    json: 'application/json',
+    csv: 'text/csv',
+    xls: 'application/vnd.ms-excel',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   };
   return mimeTypes[extension] || 'application/octet-stream';
 }
@@ -255,6 +276,7 @@ export function ExtractPage() {
   const [assessmentYear, setAssessmentYear] = useState(CURRENT_SUPPORTED_ASSESSMENT_YEAR);
   const [sourceMode, setSourceMode] = useState<SourceMode>('upload');
   const [stagedFiles, setStagedFiles] = useState<File[]>([]);
+  const [stagedCategories, setStagedCategories] = useState<Record<string, string>>({});
   const [pastedFile, setPastedFile] = useState<File | null>(null);
   const [pastedPreviewUrl, setPastedPreviewUrl] = useState<string | null>(null);
   const [pasteCardNote, setPasteCardNote] = useState('');
@@ -265,12 +287,26 @@ export function ExtractPage() {
   const [rawError, setRawError] = useState('');
   const [rawSearch, setRawSearch] = useState('');
   const [selectedRawIds, setSelectedRawIds] = useState<string[]>([]);
+  const [rawCategories, setRawCategories] = useState<Record<string, string>>({});
   const [rawRefreshNonce, setRawRefreshNonce] = useState(0);
 
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [activeResultId, setActiveResultId] = useState('');
-  const [fallbackProgress, setFallbackProgress] = useState<OpenRouterFallbackProgress | null>(null);
   const [noticeMessage, setNoticeMessage] = useState<{ kind: 'error' | 'success' | 'warning'; text: string } | null>(null);
+  const [reviewSessionId, setReviewSessionId] = useState('');
+  const [reviewSessionClientId, setReviewSessionClientId] = useState('');
+  const [sessionPersistenceError, setSessionPersistenceError] = useState('');
+  const [sessionStarting, setSessionStarting] = useState(false);
+  const [sessionRestoreReady, setSessionRestoreReady] = useState(false);
+  const [aliasesOpen, setAliasesOpen] = useState(false);
+  const [aliasRows, setAliasRows] = useState<ExtractionFieldAlias[]>([]);
+  const [canonicalFields, setCanonicalFields] = useState<string[]>([]);
+  const [aliasLabelDraft, setAliasLabelDraft] = useState('');
+  const [aliasCanonicalDraft, setAliasCanonicalDraft] = useState('');
+  const [aliasesLoading, setAliasesLoading] = useState(false);
+  const [aliasSavePending, setAliasSavePending] = useState(false);
+  const [aliasError, setAliasError] = useState('');
+  const [aliasRefreshNonce, setAliasRefreshNonce] = useState(0);
 
   const [clientMenuOpen, setClientMenuOpen] = useState(false);
   const [clientFiles, setClientFiles] = useState<DocumentItem[]>([]);
@@ -285,6 +321,8 @@ export function ExtractPage() {
   const pasteConfirmButtonRef = useRef<HTMLButtonElement | null>(null);
   const cancelRequested = useRef(false);
   const timeoutReached = useRef(false);
+  const sessionStartingRef = useRef(false);
+  const restoredSessionRef = useRef(false);
 
   const client = useMemo(() => s.clients.find((item) => item.id === clientId), [clientId, s.clients]);
   const activeItem = useMemo(
@@ -298,6 +336,10 @@ export function ExtractPage() {
   );
   const isBusy = Boolean(activeItem);
   const isItrCategory = category === 'ITR1' || category === 'ITR2';
+  const selectedCategories = sourceMode === 'upload'
+    ? stagedFiles.map((file) => stagedCategories[localFileKey(file)] || category)
+    : selectedRawIds.map((id) => rawCategories[id] || category);
+  const needsAssessmentYear = isItrCategory || selectedCategories.some((value) => value === 'ITR1' || value === 'ITR2');
 
   const activeResultItem = useMemo(() => {
     if (activeResultId) {
@@ -396,6 +438,156 @@ export function ExtractPage() {
   }, [clientId, s.clients]);
 
   useEffect(() => {
+    if (!aliasesOpen) return undefined;
+    let active = true;
+    setAliasesLoading(true);
+    setAliasError('');
+    fetchExtractionFieldAliases(category)
+      .then((result) => {
+        if (!active) return;
+        setAliasRows(result.aliases);
+        setCanonicalFields(result.canonicalFields);
+        setAliasCanonicalDraft((previous) => result.canonicalFields.includes(previous)
+          ? previous
+          : result.canonicalFields[0] || '');
+      })
+      .catch((error) => {
+        if (active) setAliasError(error instanceof Error ? error.message : 'Field aliases could not be loaded.');
+      })
+      .finally(() => {
+        if (active) setAliasesLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [aliasesOpen, aliasRefreshNonce, category]);
+
+  useEffect(() => {
+    if (restoredSessionRef.current) return;
+    restoredSessionRef.current = true;
+    let active = true;
+    fetchActiveExtractionReviewSession()
+      .then(async (session) => {
+        if (!active || !session) return;
+        setReviewSessionId(session.id);
+        setReviewSessionClientId(session.client_id);
+        setClientId(session.client_id);
+
+        const restoredItems: QueueItem[] = session.items.map((item) => {
+          const document = item.document;
+          const extractedData = document?.extracted_data && typeof document.extracted_data === 'object'
+            && !Array.isArray(document.extracted_data)
+            ? document.extracted_data
+            : undefined;
+          const hasExtraction = Boolean(extractedData);
+          const envelope = item.extractionEnvelope;
+          const status: QueueItemStatus = item.status === 'approved'
+            ? 'done'
+            : item.status === 'ready_for_review' || (item.status === 'extracting' && hasExtraction)
+              ? 'done'
+              : item.status === 'queued'
+                ? 'queued'
+                : item.status === 'failed'
+                  ? 'error'
+                  : item.status === 'cancelled'
+                    ? 'canceled'
+                    : item.status === 'uploading' && document
+                      ? 'queued'
+                      : item.status === 'extracting'
+                        ? 'error'
+                        : 'canceled';
+          const fields = envelope?.fields || {};
+          const fieldEvidence = Object.fromEntries(Object.entries(fields).flatMap(([key, value]) => {
+            if (!value || typeof value !== 'object') return [];
+            return [[key, {
+              page: Number.isInteger(value.page) ? value.page : null,
+              quote: typeof value.raw_text === 'string' ? value.raw_text : null,
+              bbox: value.bbox || null,
+              method: value.method || null,
+            }]];
+          }));
+          const warnings = Array.isArray(envelope?.warnings)
+            ? envelope.warnings.map((warning) => typeof warning === 'string'
+              ? warning
+              : String(warning && typeof warning === 'object' && warning.message ? warning.message : 'Extraction warning'))
+            : [];
+          return {
+            id: item.id,
+            reviewSessionId: session.id,
+            reviewSessionItemId: item.id,
+            source: item.document_id ? 'cloud' : item.source_kind,
+            clientId: session.client_id,
+            clientName: s.clients.find((clientItem) => clientItem.id === session.client_id)?.name || '',
+            fileName: item.file_name,
+            fileSizeBytes: 0,
+            documentId: item.document_id || undefined,
+            category: item.category,
+            assessmentYear: item.assessment_year || undefined,
+            status,
+            progress: status === 'done' ? 100 : 0,
+            error: item.status === 'waiting_upload' || (item.status === 'uploading' && !document)
+              ? 'This local file was not fully uploaded before the app closed. Select it again to continue.'
+              : item.error_message || (item.status === 'extracting' && !hasExtraction
+                ? 'The previous extraction did not finish. Retry this item.'
+                : undefined),
+            extractedData,
+            reviewWarnings: warnings,
+            reviewScore: typeof envelope?.overall_score?.review_score === 'number' ? envelope.overall_score.review_score : null,
+            fieldEvidence,
+            approved: item.status === 'approved',
+          };
+        });
+
+        queueRef.current = restoredItems;
+        setQueue(restoredItems);
+        const recoverable = session.items.filter((item) =>
+          item.status === 'extracting' || item.status === 'uploading' && !item.document_id || item.status === 'waiting_upload');
+        await Promise.all(recoverable.map(async (item) => {
+          const hasSavedExtraction = Boolean(item.document?.extracted_data);
+          const nextStatus = hasSavedExtraction ? 'ready_for_review' : item.status === 'extracting' ? 'failed' : 'cancelled';
+          try {
+            await updateExtractionReviewSessionItem(session.id, item.id, {
+              status: nextStatus,
+              documentId: item.document_id,
+              errorMessage: hasSavedExtraction ? undefined : 'Processing was interrupted when the app closed.',
+            });
+          } catch (error) {
+            console.warn('Could not reconcile an interrupted review item.', error);
+          }
+        }));
+
+        const nextReviewItem = restoredItems.find((item) => item.status === 'done' && !item.approved && item.documentId);
+        if (nextReviewItem) {
+          setActiveResultId(nextReviewItem.id);
+          dispatch({
+            type: 'OPEN_EXTRACTION_REVIEW',
+            payload: {
+              documentId: nextReviewItem.documentId!,
+              clientId: nextReviewItem.clientId,
+              fileName: nextReviewItem.fileName,
+              category: nextReviewItem.category,
+              extractedData: nextReviewItem.extractedData || {},
+              reviewWarnings: nextReviewItem.reviewWarnings,
+              reviewScore: nextReviewItem.reviewScore,
+              fieldEvidence: nextReviewItem.fieldEvidence,
+              reviewSessionId: session.id,
+              reviewSessionItemId: nextReviewItem.reviewSessionItemId,
+            },
+          });
+        }
+      })
+      .catch((error) => {
+        if (active) setSessionPersistenceError(error?.message || 'The saved review session could not be restored.');
+      })
+      .finally(() => {
+        if (active) setSessionRestoreReady(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [dispatch, s.clients]);
+
+  useEffect(() => {
     if (!clientId) {
       setClientFiles([]);
       setRawFiles([]);
@@ -474,7 +666,7 @@ export function ExtractPage() {
 
     for (const candidate of incoming) {
       if (!isSupportedFileName(candidate.name)) {
-        rejectedMessages.push(`${candidate.name}: unsupported format (use PDF, PNG, JPG, JPEG, or WEBP).`);
+        rejectedMessages.push(`${candidate.name}: unsupported format (use PDF, PNG, JPG, JPEG, WEBP, JSON, CSV, XLS, or XLSX).`);
         continue;
       }
       if (!candidate.size) {
@@ -493,6 +685,10 @@ export function ExtractPage() {
 
     if (accepted.length) {
       setStagedFiles((prev) => [...prev, ...accepted]);
+      setStagedCategories((prev) => ({
+        ...prev,
+        ...Object.fromEntries(accepted.map((file) => [localFileKey(file), category])),
+      }));
     }
     if (rejectedMessages.length) {
       setNoticeMessage({ kind: 'error', text: rejectedMessages.slice(0, 2).join(' ') });
@@ -505,9 +701,21 @@ export function ExtractPage() {
   function removeStagedFile(target: File) {
     const key = localFileKey(target);
     setStagedFiles((prev) => prev.filter((item) => localFileKey(item) !== key));
+    setStagedCategories((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
   }
 
   function toggleRawFile(documentId: string) {
+    if (!selectedRawIds.includes(documentId)) {
+      const rawDocument = rawFiles.find((item) => item.documentId === documentId);
+      const suggestedCategory = CATEGORIES.some(([value]) => value === rawDocument?.category)
+        ? rawDocument?.category || category
+        : category;
+      setRawCategories((prev) => ({ ...prev, [documentId]: suggestedCategory }));
+    }
     setSelectedRawIds((prev) =>
       prev.includes(documentId) ? prev.filter((id) => id !== documentId) : [...prev, documentId],
     );
@@ -521,12 +729,38 @@ export function ExtractPage() {
       setSelectedRawIds((prev) => prev.filter((id) => !supportedVisibleRawIds.includes(id)));
     } else {
       setSelectedRawIds((prev) => Array.from(new Set([...prev, ...supportedVisibleRawIds])));
+      setRawCategories((prev) => ({
+        ...prev,
+        ...Object.fromEntries(supportedVisibleRawIds
+          .filter((id) => !prev[id])
+          .map((id) => {
+            const rawDocument = rawFiles.find((item) => item.documentId === id);
+            return [id, CATEGORIES.some(([value]) => value === rawDocument?.category)
+              ? rawDocument?.category || category
+              : category];
+          })),
+      }));
     }
   }
 
   const updateQueueItem = useCallback((id: string, patch: Partial<QueueItem>) => {
     setQueue((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
   }, []);
+
+  const persistSessionItem = useCallback(async (
+    item: QueueItem,
+    status: 'waiting_upload' | 'queued' | 'uploading' | 'extracting' | 'ready_for_review' | 'approved' | 'failed' | 'cancelled',
+    documentId?: string,
+    errorMessage?: string,
+  ) => {
+    const sessionId = item.reviewSessionId || reviewSessionId;
+    if (!sessionId || !item.reviewSessionItemId) return;
+    await updateExtractionReviewSessionItem(sessionId, item.reviewSessionItemId, {
+      status,
+      documentId,
+      errorMessage,
+    });
+  }, [reviewSessionId]);
 
   const runQueue = useCallback(async () => {
     if (queueRunningRef.current) return;
@@ -541,7 +775,6 @@ export function ExtractPage() {
         const controller = new AbortController();
         requestController.current = controller;
         timeoutReached.current = false;
-        setFallbackProgress(null);
 
         const timeoutId = window.setTimeout(() => {
           timeoutReached.current = true;
@@ -551,14 +784,11 @@ export function ExtractPage() {
         let currentDocId = nextItem.documentId || '';
 
         try {
-          const isItrItem = nextItem.category === 'ITR1' || nextItem.category === 'ITR2';
-          const useLocalOpenRouter = !isItrItem && (await resolveAiProvider()) === 'local';
-          let fileForExtraction = nextItem.localFile;
-
           if (nextItem.source === 'upload') {
             if (!nextItem.localFile) {
               throw new Error('The selected local file is no longer available.');
             }
+            await persistSessionItem(nextItem, 'uploading');
             updateQueueItem(nextItem.id, { status: 'uploading', progress: 15, error: undefined, message: undefined });
             const upload = await uploadDocument({
               clientId: nextItem.clientId,
@@ -575,9 +805,10 @@ export function ExtractPage() {
               throw new Error('The file was saved, but no document ID was returned for extraction.');
             }
             currentDocId = uploadedId;
+            await persistSessionItem(nextItem, 'queued', uploadedId);
             updateQueueItem(nextItem.id, {
               documentId: uploadedId,
-              status: 'extracting',
+              status: 'uploading',
               progress: 35,
             });
           } else {
@@ -585,29 +816,13 @@ export function ExtractPage() {
               throw new Error('Missing cloud document reference.');
             }
             updateQueueItem(nextItem.id, { status: 'extracting', progress: 25, error: undefined, message: undefined });
-            const isPdf = nextItem.fileName.toLowerCase().endsWith('.pdf');
-            if (useLocalOpenRouter && !fileForExtraction && !isPdf) {
-              const blob = await fetchCloudDocumentFile(currentDocId, undefined, controller.signal);
-              fileForExtraction = new File([blob], nextItem.fileName, {
-                type: blob.type || mimeTypeFromFileName(nextItem.fileName),
-              });
-            }
           }
 
+          await persistSessionItem(nextItem, 'extracting', currentDocId);
+          updateQueueItem(nextItem.id, { status: 'extracting', progress: nextItem.source === 'upload' ? 45 : 25 });
           const result = await processDocumentExtraction(
             currentDocId,
             nextItem.category,
-            fileForExtraction,
-            (fallback) => {
-              setFallbackProgress(fallback);
-              updateQueueItem(nextItem.id, {
-                progress: Math.min(84, 35 + Math.round((fallback.attempt / fallback.maxAttempts) * 49)),
-              });
-            },
-            nextItem.clientName,
-            undefined,
-            nextItem.clientId,
-            useLocalOpenRouter,
             controller.signal,
             nextItem.category === 'ITR1' || nextItem.category === 'ITR2' ? nextItem.assessmentYear : undefined,
           );
@@ -620,7 +835,7 @@ export function ExtractPage() {
             throw new Error('The extraction service did not return valid structured fields. The original file is still stored safely.');
           }
 
-          const envelope = result.data?.extraction_envelope;
+          const envelope = result.data?.extraction_envelope || result.extraction_envelope;
           const reviewWarnings = Array.isArray(envelope?.warnings)
             ? envelope.warnings.map((warning: unknown) => typeof warning === 'string'
               ? warning
@@ -628,6 +843,17 @@ export function ExtractPage() {
                 ? String((warning as { message: unknown }).message)
                 : JSON.stringify(warning))
             : [];
+          const fieldEvidence = envelope?.fields && typeof envelope.fields === 'object'
+            ? Object.fromEntries(Object.entries(envelope.fields).flatMap(([key, value]) => {
+              if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+              const field = value as { page?: unknown; raw_text?: unknown };
+              if (!Number.isInteger(field.page) && typeof field.raw_text !== 'string') return [];
+              return [[key, {
+                page: Number.isInteger(field.page) ? field.page as number : null,
+                quote: typeof field.raw_text === 'string' ? field.raw_text : null,
+              }]];
+            }))
+            : {};
 
           const doneMessage = result.message || 'Draft fields saved for review. They are not approved invoice data.';
           updateQueueItem(nextItem.id, {
@@ -636,9 +862,11 @@ export function ExtractPage() {
             extractedData,
             reviewWarnings,
             reviewScore: typeof envelope?.overall_score?.review_score === 'number' ? envelope.overall_score.review_score : null,
+            fieldEvidence,
             message: doneMessage,
             documentId: currentDocId,
           });
+          await persistSessionItem(nextItem, 'ready_for_review', currentDocId);
           setActiveResultId(nextItem.id);
           setRawRefreshNonce((n) => n + 1);
 
@@ -652,6 +880,11 @@ export function ExtractPage() {
           });
         } catch (error) {
           if (cancelRequested.current || (error instanceof DOMException && error.name === 'AbortError' && !timeoutReached.current)) {
+            try {
+              await persistSessionItem(nextItem, 'cancelled', currentDocId || undefined);
+            } catch (sessionError) {
+              console.warn('Could not persist cancellation for the active review item.', sessionError);
+            }
             updateQueueItem(nextItem.id, {
               status: 'canceled',
               progress: 0,
@@ -677,6 +910,11 @@ export function ExtractPage() {
                 ? `Saved to cloud, but extraction did not finish: ${detail}`
                 : detail;
 
+          try {
+            await persistSessionItem(nextItem, 'failed', currentDocId || undefined, statusMessage);
+          } catch (sessionError) {
+            console.warn('Could not persist the failed review item status.', sessionError);
+          }
           updateQueueItem(nextItem.id, {
             status: 'error',
             progress: 0,
@@ -695,12 +933,19 @@ export function ExtractPage() {
         } finally {
           window.clearTimeout(timeoutId);
           requestController.current = null;
-          setFallbackProgress(null);
         }
       }
     } finally {
       queueRunningRef.current = false;
       if (cancelRequested.current) {
+        const canceledItems = queueRef.current.filter((item) => item.status === 'queued');
+        await Promise.all(canceledItems.map(async (item) => {
+          try {
+            await persistSessionItem(item, 'cancelled', item.documentId);
+          } catch (sessionError) {
+            console.warn('Could not persist cancellation for a queued review item.', sessionError);
+          }
+        }));
         setQueue((prev) =>
           prev.map((item) =>
             item.status === 'queued'
@@ -710,11 +955,92 @@ export function ExtractPage() {
         );
       }
     }
-  }, [updateQueueItem]);
+  }, [persistSessionItem, updateQueueItem]);
+
+  async function enqueueDurableQueue(items: QueueItem[]): Promise<boolean> {
+    if (!items.length || sessionStartingRef.current) return false;
+    if (!sessionRestoreReady || sessionPersistenceError) {
+      setNoticeMessage({
+        kind: 'error',
+        text: sessionPersistenceError || 'Wait for the saved review session to load before starting another queue.',
+      });
+      return false;
+    }
+    if (reviewSessionId && reviewSessionClientId !== items[0].clientId) {
+      setNoticeMessage({ kind: 'warning', text: 'Finish or cancel the current client review session before selecting another client.' });
+      return false;
+    }
+
+    sessionStartingRef.current = true;
+    setSessionStarting(true);
+    let createdSessionId = '';
+    try {
+      let sessionId = reviewSessionId;
+      if (!sessionId) {
+        const session = await startExtractionReviewSession(items[0].clientId);
+        sessionId = session.id;
+        createdSessionId = session.id;
+        setReviewSessionId(session.id);
+        setReviewSessionClientId(items[0].clientId);
+      }
+
+      const savedItems = await appendExtractionReviewSessionItems(sessionId, items.map((item) => ({
+        documentId: item.documentId || null,
+        sourceKind: item.source,
+        fileName: item.fileName,
+        category: item.category,
+        assessmentYear: item.assessmentYear || null,
+      })));
+      if (savedItems.length !== items.length) {
+        throw new Error('The review queue was only partially saved. Cancel this session and try again.');
+      }
+
+      const durableItems = items.map((item, index) => ({
+        ...item,
+        id: savedItems[index].id,
+        reviewSessionId: sessionId,
+        reviewSessionItemId: savedItems[index].id,
+      }));
+      const updatedQueue = [...queueRef.current, ...durableItems];
+      queueRef.current = updatedQueue;
+      setQueue(updatedQueue);
+      setSessionPersistenceError('');
+      setNoticeMessage(null);
+
+      if (durableItems[0].source === 'upload') {
+        setStagedFiles([]);
+        setStagedCategories({});
+      } else {
+        setSelectedRawIds([]);
+        setRawCategories({});
+      }
+      void runQueue();
+      return true;
+    } catch (error) {
+      if (createdSessionId) {
+        try {
+          await cancelExtractionReviewSession(createdSessionId);
+        } catch (cancelError) {
+          console.error('The empty review session could not be cancelled after queue setup failed.', cancelError);
+        }
+        setReviewSessionId('');
+        setReviewSessionClientId('');
+      }
+      setNoticeMessage({
+        kind: 'error',
+        text: error instanceof Error ? error.message : 'The review queue could not be saved.',
+      });
+      return false;
+    } finally {
+      sessionStartingRef.current = false;
+      setSessionStarting(false);
+    }
+  }
 
   function startExtraction() {
     if (!client || connectionState === 'offline' || queueRunningRef.current || isBusy) return;
-    if (isItrCategory && !assessmentYear) {
+    if (!sessionRestoreReady || sessionStarting) return;
+    if (selectedCategories.some((value) => value === 'ITR1' || value === 'ITR2') && !assessmentYear) {
       setNoticeMessage({ kind: 'warning', text: 'Select an assessment year before extracting ITR documents.' });
       return;
     }
@@ -730,6 +1056,7 @@ export function ExtractPage() {
     if (sourceMode === 'upload') {
       if (!stagedFiles.length) return;
       for (const localFile of stagedFiles) {
+        const itemCategory = stagedCategories[localFileKey(localFile)] || category;
         const key = `file:${localFileKey(localFile)}`;
         if (existingActiveKeys.has(key)) continue;
         existingActiveKeys.add(key);
@@ -741,18 +1068,18 @@ export function ExtractPage() {
           fileName: localFile.name,
           fileSizeBytes: localFile.size,
           localFile,
-          category,
-          assessmentYear,
+          category: itemCategory,
+          assessmentYear: itemCategory === 'ITR1' || itemCategory === 'ITR2' ? assessmentYear : undefined,
           status: 'queued',
           progress: 0,
         });
       }
-      setStagedFiles([]);
     } else {
       if (!selectedRawIds.length) return;
       for (const docId of selectedRawIds) {
         const rawDoc = rawFiles.find((item) => item.documentId === docId);
         if (!rawDoc || !rawDoc.isSupportedFormat) continue;
+        const itemCategory = rawCategories[docId] || category;
         const key = `doc:${rawDoc.documentId}`;
         if (existingActiveKeys.has(key)) continue;
         existingActiveKeys.add(key);
@@ -765,13 +1092,12 @@ export function ExtractPage() {
           fileSizeBytes: rawDoc.sizeBytes,
           folderPath: rawDoc.folderPath,
           documentId: rawDoc.documentId,
-          category,
-          assessmentYear,
+          category: itemCategory,
+          assessmentYear: itemCategory === 'ITR1' || itemCategory === 'ITR2' ? assessmentYear : undefined,
           status: 'queued',
           progress: 0,
         });
       }
-      setSelectedRawIds([]);
     }
 
     if (!newItems.length) {
@@ -779,11 +1105,7 @@ export function ExtractPage() {
       return;
     }
 
-    setNoticeMessage(null);
-    const updatedQueue = [...queueRef.current, ...newItems];
-    queueRef.current = updatedQueue;
-    setQueue(updatedQueue);
-    void runQueue();
+    void enqueueDurableQueue(newItems);
   }
 
   function startPastedExtraction() {
@@ -820,13 +1142,10 @@ export function ExtractPage() {
       progress: 0,
     };
 
-    clearPastedFile();
     setSourceMode('upload');
-    setNoticeMessage(null);
-    const updatedQueue = [...queueRef.current, newItem];
-    queueRef.current = updatedQueue;
-    setQueue(updatedQueue);
-    void runQueue();
+    void enqueueDurableQueue([newItem]).then((started) => {
+      if (started) clearPastedFile();
+    });
   }
 
   function cancelActiveQueue() {
@@ -835,21 +1154,67 @@ export function ExtractPage() {
     requestController.current?.abort();
   }
 
-  function removeQueuedItem(id: string) {
-    setQueue((prev) => prev.filter((item) => item.id !== id));
+  async function cancelReviewSession() {
+    if (!reviewSessionId || isBusy) return;
+    try {
+      await cancelExtractionReviewSession(reviewSessionId);
+      setQueue((previous) => previous.map((item) => item.approved
+        ? item
+        : { ...item, status: 'canceled', error: 'Review session cancelled.' }));
+      setReviewSessionId('');
+      setReviewSessionClientId('');
+      setNoticeMessage({ kind: 'success', text: 'The review session was cancelled. Stored source files remain in the client’s Raw folder.' });
+    } catch (error) {
+      setNoticeMessage({ kind: 'error', text: error instanceof Error ? error.message : 'The review session could not be cancelled.' });
+    }
+  }
+
+  async function removeQueuedItem(id: string) {
+    const item = queueRef.current.find((entry) => entry.id === id);
+    if (item) {
+      try {
+        await persistSessionItem(item, 'cancelled', item.documentId);
+      } catch (error) {
+        setNoticeMessage({ kind: 'error', text: error instanceof Error ? error.message : 'The queue item could not be removed.' });
+        return;
+      }
+    }
+    const updated = queueRef.current.filter((entry) => entry.id !== id);
+    queueRef.current = updated;
+    setQueue(updated);
   }
 
   function retryQueueItem(id: string) {
     if (connectionState === 'offline') return;
-    const updatedQueue = queueRef.current.map((item) =>
-      item.id === id ? { ...item, status: 'queued' as const, progress: 0, error: undefined } : item,
-    );
-    queueRef.current = updatedQueue;
-    setQueue(updatedQueue);
-    void runQueue();
+    const target = queueRef.current.find((item) => item.id === id);
+    if (!target) return;
+    if (target.source === 'upload' && !target.localFile) {
+      setNoticeMessage({ kind: 'warning', text: 'Select this local file again before retrying; the app cannot restore a file that was not uploaded.' });
+      return;
+    }
+    void persistSessionItem(target, 'queued', target.documentId).then(() => {
+      const updatedQueue = queueRef.current.map((item) =>
+      item.id === id ? {
+        ...item,
+        source: item.documentId ? 'cloud' as const : item.source,
+        status: 'queued' as const,
+        progress: 0,
+        error: undefined,
+      } : item,
+      );
+      queueRef.current = updatedQueue;
+      setQueue(updatedQueue);
+      void runQueue();
+    }).catch((error) => {
+      setNoticeMessage({ kind: 'error', text: error instanceof Error ? error.message : 'The queue item could not be retried.' });
+    });
   }
 
   function clearFinishedItems() {
+    if (reviewSessionId) {
+      setNoticeMessage({ kind: 'warning', text: 'Keep this queue until every review is approved or the session is cancelled.' });
+      return;
+    }
     setQueue((prev) => prev.filter((item) => item.status !== 'done' && item.status !== 'error' && item.status !== 'canceled'));
     if (activeResultItem && activeResultItem.status === 'done') {
       setActiveResultId('');
@@ -869,8 +1234,44 @@ export function ExtractPage() {
         extractedData: data,
         reviewWarnings: activeResultItem.reviewWarnings,
         reviewScore: activeResultItem.reviewScore,
+        fieldEvidence: activeResultItem.fieldEvidence,
+        reviewSessionId: activeResultItem.reviewSessionId,
+        reviewSessionItemId: activeResultItem.reviewSessionItemId,
       },
     });
+  }
+
+  async function addPracticeAlias() {
+    if (!aliasLabelDraft.trim() || !aliasCanonicalDraft || aliasSavePending) return;
+    setAliasSavePending(true);
+    setAliasError('');
+    try {
+      await saveExtractionFieldAlias({
+        category,
+        aliasLabel: aliasLabelDraft.trim(),
+        canonicalField: aliasCanonicalDraft,
+      });
+      setAliasLabelDraft('');
+      setAliasRefreshNonce((value) => value + 1);
+    } catch (error) {
+      setAliasError(error instanceof Error ? error.message : 'The practice alias could not be saved.');
+    } finally {
+      setAliasSavePending(false);
+    }
+  }
+
+  async function removePracticeAlias(alias: ExtractionFieldAlias) {
+    if (!alias.id || aliasSavePending) return;
+    setAliasSavePending(true);
+    setAliasError('');
+    try {
+      await deleteExtractionFieldAlias(alias.id);
+      setAliasRefreshNonce((value) => value + 1);
+    } catch (error) {
+      setAliasError(error instanceof Error ? error.message : 'The practice alias could not be removed.');
+    } finally {
+      setAliasSavePending(false);
+    }
   }
 
   const readyCount = sourceMode === 'upload' ? stagedFiles.length : selectedRawIds.length;
@@ -886,6 +1287,21 @@ export function ExtractPage() {
 
   return (
     <div className="extract-workspace">
+      {sessionPersistenceError && (
+        <div className="extract-session-banner error" role="alert">
+          <Icon name="x" size={14} />
+          <span>{sessionPersistenceError}</span>
+        </div>
+      )}
+      {reviewSessionId && (
+        <div className="extract-session-banner" role="status">
+          <Icon name="lock" size={14} />
+          <span>This queue is saved for one client and will resume after restart.</span>
+          <button type="button" className="btn gh xs" onClick={() => void cancelReviewSession()} disabled={isBusy || sessionStarting}>
+            Cancel session
+          </button>
+        </div>
+      )}
       {activeItem && (
         <div className="extract-progress" role="status" aria-live="polite">
           <div className="extract-progress-head">
@@ -990,7 +1406,7 @@ export function ExtractPage() {
                       <button
                         className="vault-client-name"
                         onClick={() => !isBusy && s.clients.length && setClientMenuOpen((value) => !value)}
-                        disabled={isBusy || !s.clients.length}
+                        disabled={isBusy || !s.clients.length || !sessionRestoreReady || Boolean(reviewSessionId && clientId !== reviewSessionClientId)}
                         aria-haspopup="listbox"
                         aria-expanded={clientMenuOpen}
                       >
@@ -1071,7 +1487,62 @@ export function ExtractPage() {
                   ))}
                 </div>
 
-                {isItrCategory && (
+                <div className="extract-alias-controls">
+                  <button
+                    type="button"
+                    className="btn gh sm"
+                    onClick={() => setAliasesOpen((open) => !open)}
+                    disabled={isBusy}
+                    aria-expanded={aliasesOpen}
+                  >
+                    {aliasesOpen ? 'Hide field aliases' : 'Manage field aliases'}
+                  </button>
+                  {aliasesOpen && (
+                    <div className="extract-alias-panel">
+                      <p>System aliases apply to this document type. Practice aliases override the same source label for all clients; supplier-specific rules are not enabled.</p>
+                      <form onSubmit={(event) => { event.preventDefault(); void addPracticeAlias(); }}>
+                        <label className="extract-label" htmlFor="extract-source-alias">Source label</label>
+                        <input
+                          id="extract-source-alias"
+                          value={aliasLabelDraft}
+                          onChange={(event) => setAliasLabelDraft(event.target.value)}
+                          maxLength={160}
+                          placeholder="e.g. Bill Ref."
+                          disabled={aliasSavePending}
+                        />
+                        <label className="extract-label" htmlFor="extract-canonical-field">Canonical field</label>
+                        <select
+                          id="extract-canonical-field"
+                          value={aliasCanonicalDraft}
+                          onChange={(event) => setAliasCanonicalDraft(event.target.value)}
+                          disabled={aliasSavePending || !canonicalFields.length}
+                        >
+                          {canonicalFields.map((field) => <option key={field} value={field}>{prettyKey(field)}</option>)}
+                        </select>
+                        <button className="btn pri sm" type="submit" disabled={aliasSavePending || !aliasLabelDraft.trim() || !aliasCanonicalDraft}>
+                          {aliasSavePending ? 'Saving…' : 'Save practice alias'}
+                        </button>
+                      </form>
+                      {aliasesLoading ? <small role="status">Loading aliases…</small> : (
+                        <div className="extract-alias-list">
+                          {aliasRows.length ? aliasRows.map((alias) => (
+                            <div className="extract-alias-row" key={`${alias.source}-${alias.id || alias.aliasLabel}`}>
+                              <span><b>{alias.aliasLabel}</b><small>{prettyKey(alias.canonicalField)} · {alias.source === 'practice' ? 'Practice override' : 'System default'}</small></span>
+                              {alias.source === 'practice' && (
+                                <button className="btn gh xs" type="button" onClick={() => void removePracticeAlias(alias)} disabled={aliasSavePending}>
+                                  Remove
+                                </button>
+                              )}
+                            </div>
+                          )) : <small>No aliases are configured for this document type.</small>}
+                        </div>
+                      )}
+                      {aliasError && <p className="extract-alias-error" role="alert">{aliasError}</p>}
+                    </div>
+                  )}
+                </div>
+
+                {needsAssessmentYear && (
                   <div className="extract-ay-field">
                     <label className="extract-label" htmlFor="extract-assessment-year">
                       Assessment year
@@ -1090,7 +1561,7 @@ export function ExtractPage() {
                       ))}
                     </select>
                     <small className="extract-ay-hint">
-                      Used for the official ITR field guide, validation, and the saved filing version.
+                      Used for the official ITR field guide, validation, and the saved extraction version.
                     </small>
                   </div>
                 )}
@@ -1156,7 +1627,7 @@ export function ExtractPage() {
                         className="vault-file-input"
                         type="file"
                         multiple
-                        accept=".pdf,.png,.jpg,.jpeg,.webp"
+                        accept=".pdf,.png,.jpg,.jpeg,.webp,.json,.csv,.xls,.xlsx"
                         onChange={(event) => addLocalFiles(event.target.files)}
                       />
                       <div className="upload-icon">
@@ -1172,7 +1643,7 @@ export function ExtractPage() {
                       ) : (
                         <>
                           <b>Drop files here</b>
-                          <small>or click to open file explorer · Ctrl+V to paste · PDF, PNG, JPG, or WEBP · max 20 MB</small>
+                          <small>or click to open file explorer · Ctrl+V to paste · PDF, PNG, JPG, WEBP, JSON, CSV, XLS, or XLSX · max 20 MB</small>
                         </>
                       )}
                     </div>
@@ -1181,7 +1652,7 @@ export function ExtractPage() {
                       <div className="extract-staged-list" aria-label="Selected local files">
                         <div className="extract-staged-head">
                           <span>Staged files ({stagedFiles.length})</span>
-                          <button type="button" className="btn gh xs" onClick={() => setStagedFiles([])} disabled={isBusy}>
+                          <button type="button" className="btn gh xs" onClick={() => { setStagedFiles([]); setStagedCategories({}); }} disabled={isBusy}>
                             Clear all
                           </button>
                         </div>
@@ -1192,6 +1663,18 @@ export function ExtractPage() {
                               <b title={item.name}>{item.name}</b>
                               <small>{formatSize(item.size)}</small>
                             </div>
+                            <select
+                              className="extract-file-purpose"
+                              aria-label={`Purpose for ${item.name}`}
+                              value={stagedCategories[localFileKey(item)] || category}
+                              onChange={(event) => setStagedCategories((prev) => ({
+                                ...prev,
+                                [localFileKey(item)]: event.target.value,
+                              }))}
+                              disabled={isBusy}
+                            >
+                              {CATEGORIES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                            </select>
                             <button
                               type="button"
                               className="icon-btn"
@@ -1314,6 +1797,28 @@ export function ExtractPage() {
                         })}
                       </div>
                     )}
+                    {selectedRawIds.length > 0 && (
+                      <div className="extract-selected-purposes" aria-label="Selected file purposes">
+                        <b>Choose a purpose for each selected file</b>
+                        {selectedRawIds.map((id) => {
+                          const rawDocument = rawFiles.find((item) => item.documentId === id);
+                          if (!rawDocument) return null;
+                          return (
+                            <label className="extract-selected-purpose" key={id}>
+                              <span title={rawDocument.fileName}>{rawDocument.fileName}</span>
+                              <select
+                                className="extract-file-purpose"
+                                aria-label={`Purpose for ${rawDocument.fileName}`}
+                                value={rawCategories[id] || category}
+                                onChange={(event) => setRawCategories((prev) => ({ ...prev, [id]: event.target.value }))}
+                              >
+                                {CATEGORIES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                              </select>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1329,21 +1834,13 @@ export function ExtractPage() {
 
                   <button
                     className="btn pri extract-cta"
-                    disabled={!client || readyCount === 0 || isBusy || connectionState === 'offline'}
+                    disabled={!client || readyCount === 0 || isBusy || sessionStarting || !sessionRestoreReady || Boolean(sessionPersistenceError) || connectionState === 'offline' || Boolean(reviewSessionId && clientId !== reviewSessionClientId)}
                     onClick={() => startExtraction()}
                   >
                     <Icon name={isBusy ? 'refresh' : 'spark'} size={15} className={isBusy ? 'ic spin' : 'ic'} />
                     {ctaLabel}
                   </button>
                 </div>
-
-                {fallbackProgress && (
-                  <div className="ai-fallback-status" role="status" aria-live="polite">
-                    Auto-trying {fallbackProgress.nextModel} ({fallbackProgress.attempt} of {fallbackProgress.maxAttempts}) after {fallbackProgress.failedModel} failed.{' '}
-                    {fallbackProgress.waitMs > 0 ? `Waiting ${Math.ceil(fallbackProgress.waitMs / 1000)}s. ` : ''}
-                    {fallbackProgress.reason}
-                  </div>
-                )}
 
                 {noticeMessage && (
                   <div className={`extract-message ${noticeMessage.kind}`}>
@@ -1510,12 +2007,15 @@ export function ExtractPage() {
                               >
                                 {isSelected ? 'Viewing' : 'View'}
                               </button>
+                            ) : item.status === 'canceled' ? (
+                              <small>Canceled</small>
                             ) : (
                               <button
                                 type="button"
                                 className="btn xs"
                                 onClick={() => retryQueueItem(item.id)}
-                                disabled={connectionState === 'offline'}
+                                disabled={connectionState === 'offline' || (item.source === 'upload' && !item.localFile)}
+                                title={item.source === 'upload' && !item.localFile ? 'Select the original local file again before retrying.' : undefined}
                               >
                                 Retry
                               </button>
@@ -1695,7 +2195,7 @@ export function ExtractPage() {
                 ref={pasteConfirmButtonRef}
                 type="button"
                 className="btn pri"
-                disabled={connectionState === 'offline' || isBusy}
+                disabled={connectionState === 'offline' || isBusy || sessionStarting || !sessionRestoreReady || Boolean(sessionPersistenceError)}
                 onClick={startPastedExtraction}
               >
                 <Icon name="spark" size={15} />

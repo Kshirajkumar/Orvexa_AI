@@ -116,14 +116,14 @@ Before enabling account deletion on an existing Supabase project, apply `service
 ## 4. Integration Patterns
 
 ### 4.1 AI (Google Gemini)
-- **Provider routing**: Standard extraction and chat use the backend Gemini integration. When a user enables local OpenRouter-key mode, the desktop sends extraction images directly to OpenRouter; the original upload is still stored in private Supabase Storage first.
+- **Provider routing**: Document extraction always starts with the isolated backend worker and uses the configured backend Gemini provider only when deterministic extraction returns no usable fields. Worker execution or invalid-output failures stop the run; they are not silently bypassed with a provider call. OpenRouter device credentials remain limited to separate chat and notice features; they never receive document-extraction files.
 - **Extraction output**: Validate extracted fields against the category schema before saving. Keep the structured result in Supabase document metadata. Do not invent confidence scores or return sample extraction data as a successful AI result.
 - **Logging**: Every AI request must be logged in the `ai_usage_log` table in Supabase for auditing and cost tracking.
 
 ### 4.2 Invoice extraction, review, and export
 
 - **Extraction categories**: `GST`, `IncomeTax`, `Form16`, `BankStatement`, `Notice`, and `General`. `lib/extractionSchema.js` validates the exact keys and value types before results are saved; do not silently coerce invalid provider output into a successful extraction.
-- **Provider paths**: `/api/v1/extraction/process` reads the user's private cloud original and calls the configured backend Gemini provider. The optional local OpenRouter-key flow sends its result to `/api/v1/extraction/save`, where the same category schema is checked.
+- **Provider paths**: `/api/v1/extraction/process` reads the user's private cloud original, runs intake/security checks and deterministic readers in the isolated worker, then uses the configured backend Gemini provider for supported documents without usable deterministic fields. The retired `/api/v1/extraction/save` endpoint returns `410`; client-produced extraction results are not accepted.
 - **Human review**: `/api/v1/extraction/review` accepts reviewed GST invoice data only. It checks for an already-approved source file and matching supplier/invoice number before creating or updating an invoice. A matching invoice requires an explicit update choice; never bypass the duplicate response.
 - **Durable approval**: The database records invoice data and review versions. The backend writes a versioned JSON snapshot to the client's private `Extracted` folder, verifies its checksum, and only then finalizes the review. An incomplete save remains pending and can be retried; do not report approval when export or finalization fails.
 - **Migrations**: After the core schema and document lifecycle migrations are installed, apply `db/invoice_review_workflow.sql` followed by `db/invoice_review_source_idx.sql` to the same Supabase project. Reapply `db/invoice_review_workflow.sql` to existing installations to update the export-version category check. Do not expose the review tables to `anon` or `authenticated`; their RPCs are backend/service-role operations.

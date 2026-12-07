@@ -16,7 +16,6 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 const OnboardingFlow = lazy(() => import('./pages/OnboardingFlow').then(m => ({ default: m.OnboardingFlow })));
 const ExtractPage = lazy(() => import('./pages/Extract').then(m => ({ default: m.ExtractPage })));
 const ExtractionReviewPage = lazy(() => import('./pages/ExtractionReview').then(m => ({ default: m.ExtractionReviewPage })));
-const FilingCasePage = lazy(() => import('./pages/FilingCasePage').then(m => ({ default: m.FilingCasePage })));
 const WhatsAppPage = lazy(() => import('./pages/WhatsApp').then(m => ({ default: m.WhatsAppPage })));
 const FilesPage = lazy(() => import('./pages/Files').then(m => ({ default: m.FilesPage })));
 const DeadlinesPage = lazy(() => import('./pages/Deadlines').then(m => ({ default: m.DeadlinesPage })));
@@ -128,7 +127,6 @@ function Shell() {
     dashboard: Dashboard,
     extract: ExtractPage,
     'extraction-review': ExtractionReviewPage,
-    filing: FilingCasePage,
     whatsapp: WhatsAppPage,
     files: FilesPage,
     deadlines: DeadlinesPage,

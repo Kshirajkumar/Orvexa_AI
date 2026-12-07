@@ -32,9 +32,9 @@ Run from `services/backend`:
 TaxFlow.AI is a full-stack practice suite for tax professionals, consisting of a React frontend and a Node.js backend.
 
 ### High-Level Architecture
-- **Frontend**: Pages live in `apps/desktop/src/pages/`; shared state uses React Context and `useReducer` in `src/state/store.tsx`. Styles are in `src/styles.css`. `src/lib/api.ts` calls the backend; `src/lib/openRouter.ts` implements the optional local OpenRouter extraction mode.
+- **Frontend**: Pages live in `apps/desktop/src/pages/`; shared state uses React Context and `useReducer` in `src/state/store.tsx`. Styles are in `src/styles.css`. `src/lib/api.ts` calls the backend; local OpenRouter credentials are limited to chat and notice requests, never document extraction.
 - **Backend**: `services/backend/index.js` mounts Express routes under `/api/v1/`. Supabase Postgres stores metadata, extraction results, invoice review history, and messaging state. Document bytes use private Supabase Storage through `lib/documentStorage.js`.
-- **AI**: Backend extraction uses the configured Gemini provider; local OpenRouter-key extraction results are validated and saved through the backend. Extracted data is reviewed before approval.
+- **AI**: Document extraction uses one backend-owned hybrid pipeline: isolated intake/security and deterministic worker first, then the configured Gemini provider when deterministic extraction yields no usable fields. Extracted data is reviewed before approval.
 - **Intake and messaging**: Client documents are uploaded through the secure client portal. Telegram supports messaging, client linking, and reminders only; it does not transfer documents. WhatsApp support requires provider configuration.
 
 ### Project Layout

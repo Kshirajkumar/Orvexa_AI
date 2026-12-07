@@ -5,6 +5,7 @@
 const express = require('express');
 const router = express.Router();
 const crypto = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { supabase, isConnected } = require('../db/supabase');
 const { getOwnedClientIds, assertOwnedClient } = require('../lib/ownership');
 const { getSupabaseConfigurationMessage } = require('../lib/supabaseErrors');
@@ -26,11 +27,12 @@ const {
 } = require('../lib/documentStorage');
 const { consume, RateLimiterUnavailableError } = require('../lib/rateLimiter');
 const { matchesFileSignature, sanitizeCsvFormulaBuffer } = require('../lib/fileValidation');
+const { saveReviewedExtractionArtifact } = require('../lib/reviewedExtractionArtifact');
 
 function normalizeFileType(fileType, fileName) {
   const extension = String(fileName || '').split('.').pop().toLowerCase();
   const types = {
-    pdf: 'PDF', png: 'PNG', jpg: 'JPG', jpeg: 'JPEG', webp: 'WEBP',
+    pdf: 'PDF', png: 'PNG', jpg: 'JPG', jpeg: 'JPEG', webp: 'WEBP', json: 'JSON',
     csv: 'CSV', xlsx: 'XLSX', xls: 'XLS', doc: 'DOC', docx: 'DOCX', txt: 'OTHER'
   };
   const expectedType = types[extension];
@@ -69,6 +71,16 @@ function getCloudObject(document, userId) {
     objectKey: document.storage_object_path,
     mimeType: normalizeMimeType(document.mime_type)
   } : null;
+}
+
+async function isImmutableReviewedArtifact(document) {
+  if (document?.category !== 'Extracted') return false;
+  const { data, error } = await supabase.from('reviewed_extraction_artifacts')
+    .select('id')
+    .eq('artifact_document_id', document.id)
+    .maybeSingle();
+  if (error) throw error;
+  return Boolean(data);
 }
 
 router.get('/search', async (req, res) => {
@@ -259,7 +271,7 @@ router.post('/', async (req, res) => {
     const mimeTypes = {
       PDF: 'application/pdf', PNG: 'image/png', JPG: 'image/jpeg', JPEG: 'image/jpeg',
       WEBP: 'image/webp', CSV: 'text/csv', XLSX: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      XLS: 'application/vnd.ms-excel', DOC: 'application/msword',
+      XLS: 'application/vnd.ms-excel', JSON: 'application/json', DOC: 'application/msword',
       DOCX: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', OTHER: 'text/plain'
     };
     const mimeType = normalizeMimeType(mimeTypes[fileTypeName]);
@@ -418,6 +430,9 @@ router.post('/:id/versions', async (req, res) => {
       .maybeSingle();
     if (lookupError) throw lookupError;
     if (!document || document.source === 'Telegram') return res.status(404).json({ success: false, message: 'Document not found.' });
+    if (await isImmutableReviewedArtifact(document)) {
+      return res.status(409).json({ success: false, message: 'Reviewed JSON artifacts are immutable and cannot be replaced.' });
+    }
     if (document.vault_path) return res.status(409).json({ success: false, message: 'Migrate this document to private cloud storage before replacing it.' });
     const currentObject = getCloudObject(document, req.user.id);
     if (!currentObject) return res.status(409).json({ success: false, message: 'This document does not have a valid private cloud file.' });
@@ -448,7 +463,7 @@ router.post('/:id/versions', async (req, res) => {
     const mimeTypes = {
       PDF: 'application/pdf', PNG: 'image/png', JPG: 'image/jpeg', JPEG: 'image/jpeg',
       WEBP: 'image/webp', CSV: 'text/csv', XLSX: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      XLS: 'application/vnd.ms-excel', DOC: 'application/msword',
+      XLS: 'application/vnd.ms-excel', JSON: 'application/json', DOC: 'application/msword',
       DOCX: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', OTHER: 'text/plain'
     };
     const mimeType = normalizeMimeType(mimeTypes[normalizedFileType]);
@@ -531,13 +546,16 @@ router.patch('/:id', async (req, res) => {
     }
     const ownedClientIds = await getOwnedClientIds(req.user.id);
     const { data: document, error: lookupError } = await supabase.from('documents_metadata')
-      .select('id, client_id, source, storage_bucket, storage_object_path, file_type, vault_path, updated_at')
+      .select('id, client_id, source, category, storage_bucket, storage_object_path, file_type, vault_path, updated_at')
       .eq('id', req.params.id)
       .is('deletion_requested_at', null)
       .in('client_id', ownedClientIds.length ? ownedClientIds : ['00000000-0000-0000-0000-000000000000'])
       .maybeSingle();
     if (lookupError) throw lookupError;
     if (!document || document.source === 'Telegram') return res.status(404).json({ success: false, message: 'Document not found.' });
+    if (await isImmutableReviewedArtifact(document)) {
+      return res.status(409).json({ success: false, message: 'Reviewed JSON artifacts are immutable and cannot be changed.' });
+    }
     if (document.vault_path || !getCloudObject(document, req.user.id)) return res.status(409).json({ success: false, message: 'Migrate this document to private cloud storage before editing its details.' });
     if (updatedAt !== undefined && updatedAt !== document.updated_at) {
       return res.status(409).json({ success: false, code: 'document_updated', message: 'This document changed after you opened it. Refresh and try again.' });
@@ -746,7 +764,7 @@ router.delete('/:id', async (req, res) => {
     }
     const ownedClientIds = await getOwnedClientIds(req.user.id);
     const { data: document, error: lookupError } = await supabase.from('documents_metadata')
-      .select('id, client_id, source, storage_bucket, storage_object_path, vault_path, deletion_requested_at')
+      .select('id, client_id, source, category, storage_bucket, storage_object_path, vault_path, deletion_requested_at')
       .eq('id', req.params.id)
       .is('deletion_requested_at', null)
       .in('client_id', ownedClientIds.length ? ownedClientIds : ['00000000-0000-0000-0000-000000000000'])
@@ -757,6 +775,9 @@ router.delete('/:id', async (req, res) => {
     }
     if (!document || document.source === 'Telegram') {
       return res.status(404).json({ success: false, message: 'Document not found.' });
+    }
+    if (await isImmutableReviewedArtifact(document)) {
+      return res.status(409).json({ success: false, message: 'Reviewed JSON artifacts are immutable and cannot be deleted individually.' });
     }
     if (document.vault_path) {
       return res.status(409).json({ success: false, message: 'This legacy document must be migrated to cloud storage before it can be deleted.' });
@@ -814,7 +835,7 @@ router.post('/:id/verify', async (req, res) => {
     if (isConnected && supabase) {
       const ownedClientIds = await getOwnedClientIds(req.user.id);
       const { data: document, error: documentError } = await supabase.from('documents_metadata')
-        .select('id, client_id, category, source, extracted_data, current_extraction_version')
+        .select('id, client_id, category, source, status, extracted_data, current_extraction_version')
         .eq('id', req.params.id)
         .is('deletion_requested_at', null)
         .in('client_id', ownedClientIds.length ? ownedClientIds : ['00000000-0000-0000-0000-000000000000'])
@@ -849,7 +870,10 @@ router.post('/:id/verify', async (req, res) => {
       if (latestVersionError && latestVersionError.code !== 'PGRST116') throw latestVersionError;
 
       let extractionVersion = latestVersion;
-      if (correctedData !== undefined) {
+      const alreadyApprovedSameData = correctedData !== undefined
+        && document.status === 'Verified'
+        && isDeepStrictEqual(correctedData, document.extracted_data);
+      if (correctedData !== undefined && !alreadyApprovedSameData) {
         const envelope = buildExtractionEnvelope({
           data: correctedData,
           category: document.category,
@@ -877,7 +901,7 @@ router.post('/:id/verify', async (req, res) => {
       }
       let data = null;
       if (extractionVersion?.version_number) {
-        if (correctedData === undefined) {
+        if (correctedData === undefined || alreadyApprovedSameData) {
           const { error: approvalError } = await supabase.rpc('approve_extraction_version', {
             p_user_id: req.user.id,
             p_document_id: document.id,
@@ -907,7 +931,13 @@ router.post('/:id/verify', async (req, res) => {
         if (error) throw error;
         data = verifiedData;
       }
-      return res.json({ success: true, source: 'supabase', data, extractionVersion });
+      const reviewedArtifact = await saveReviewedExtractionArtifact({
+        userId: req.user.id,
+        documentId: document.id,
+        reviewedData: data?.extracted_data || correctedData,
+        reviewedBy: req.user.email || req.user.id || verifiedBy || 'CA Admin',
+      });
+      return res.json({ success: true, source: 'supabase', data, extractionVersion, reviewedArtifact });
     }
 
     const doc = fallbackDocuments.find(d => d.id === req.params.id);
@@ -917,7 +947,12 @@ router.post('/:id/verify', async (req, res) => {
     doc.verified_at = new Date().toISOString();
     res.json({ success: true, source: 'demo', data: doc });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    console.error(`[Documents] Reviewed extraction finalization failed for ${req.params.id}:`, err.message);
+    res.status(Number.isInteger(err.status) ? err.status : 500).json({
+      success: false,
+      code: err.status === 503 ? 'REVIEWED_ARTIFACT_PENDING' : undefined,
+      message: err.message || 'The reviewed extraction could not be finalized.',
+    });
   }
 });
 

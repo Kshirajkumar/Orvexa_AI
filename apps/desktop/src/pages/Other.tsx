@@ -607,8 +607,8 @@ function OpenRouterSettings() {
       setUsingLocalOpenRouterKey(next);
       setUseLocalKey(next);
       setNotice(next
-        ? 'Other supported AI requests will use your saved OpenRouter key. Chat also uses the saved key automatically.'
-        : 'Other supported AI requests will use the current Orvexa AI service. Chat still uses a saved device key automatically.');
+        ? 'Notice responses will use your saved OpenRouter key. Document extraction always uses the secure backend pipeline.'
+        : 'Notice responses will use the Orvexa AI service. Chat still uses a saved device key automatically.');
     } catch (settingError) {
       setError(settingError instanceof Error ? settingError.message : 'Could not update the AI provider setting.');
     }
@@ -663,7 +663,7 @@ function OpenRouterSettings() {
               {!loadingModels && !models.length && <option value="">No eligible models available</option>}
               {models.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
             </select>
-            <small>This is the first model tried. If it has a temporary or model-specific error, enabled fallback can try other models.</small>
+            <small>This is the first model tried for local chat and notice requests. Temporary failures may try other models.</small>
           </div>
         </div>
 
@@ -739,13 +739,13 @@ function OpenRouterSettings() {
 
         <div className="ai-provider-warning" role="note">
           <Icon name="info" size={15} />
-          <p>Your key stays on this device. Chat uses it automatically when saved. When enabled, automatic fallback tries other listed models after temporary or model-specific failures; it does not retry invalid keys or unsupported input. Prompts and images sent through local-key features go directly to OpenRouter. Local-key extraction accepts JPG, PNG, WEBP, and GIF images only.</p>
+          <p>Your key stays on this device. Chat uses it automatically when saved; the switch below controls notice responses. Requests sent through local-key chat or notice features go directly to OpenRouter. Document extraction never sends files from this device to OpenRouter: it always uses the backend hybrid pipeline and the original in private cloud storage.</p>
         </div>
 
         <div className="setrow ai-local-key-row">
           <div className="tx">
             <b>Use my local OpenRouter key</b>
-            <small>Chat uses a saved device key automatically. This switch controls local OpenRouter routing for other supported AI requests.</small>
+            <small>Chat uses a saved device key automatically. This switch controls notice responses; file extraction always uses the secure backend pipeline.</small>
           </div>
           <button
             className={'tg' + (useLocalKey ? ' on' : '')}

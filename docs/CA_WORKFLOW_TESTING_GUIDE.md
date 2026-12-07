@@ -94,7 +94,7 @@ You can upload from **Client Folders** (`Files` page) or **Invoice Extraction** 
 
 **How Extraction Works Behind the Scenes:**
 - **Backend Gemini Mode (Default):** `POST /api/v1/extraction/process` downloads the file from private Supabase Storage, converts it to base64, sends it to Gemini with `ORVEXA_EXTRACTION_SYSTEM_PROMPT` + category schema prompt, validates the JSON against `packages/extraction-contracts/contracts.json`, logs token usage & cost to `ai_usage_log` and `extraction_runs`, and saves **Extraction Version 1**.
-- **Local OpenRouter Mode (Optional):** If enabled in Settings, the desktop app sends the image directly from your machine to OpenRouter using your Windows Credential Manager key, then sends the extracted JSON to `POST /api/v1/extraction/save` for the exact same schema validation and version saving.
+- **Document extraction provider:** Document files are processed only by the backend hybrid pipeline. The desktop stores the original in private cloud storage, then the backend runs intake/security and deterministic extraction before using the configured backend provider when needed. A local OpenRouter key is never used for document extraction.
 - **Duplicate Protection:** If you try to extract the exact same file (matching `file_sha256` for the same client) that is already `Extracted` or `Verified`, the backend blocks the duplicate paid AI call with HTTP `409` (`DUPLICATE_DOCUMENT`).
 
 ---
@@ -280,7 +280,7 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:5000/api/v1/extraction/ver
 | :--- | :--- | :--- |
 | **Client CRUD & Ownership Isolation** | **Working** | `Clients` page (requires live Supabase) |
 | **Private Cloud Storage (`Raw`, `Extracted`, `Generated`)** | **Working** | `Client Folders` / `Extract` / Client Portal (`taxflow-intake` private bucket) |
-| **AI Extraction (Gemini Backend & Local OpenRouter)** | **Working** | `Extract` page & `Client Folders` (requires API key + live Supabase) |
+| **AI Extraction (backend hybrid pipeline)** | **Working** | `Extract` page & `Client Folders` (requires configured backend provider + live Supabase) |
 | **Strict Schema Validation & Confidence Scoring** | **Working** | Automatic on every extraction (`contracts.json` + `extractionVersioning.js`) |
 | **Human Review, Edit & GST Approval + JSON Export** | **Working** | `Extraction Review` page (`Extracted/invoice_<id>.json`) |
 | **Physical File Version History & Replacement** | **Working in UI** | `Client Folders` -> `Version history` & `Replace version` |

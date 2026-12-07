@@ -34,7 +34,6 @@ const metadataRouter = require('./routes/metadata');
 const chatRouter = require('./routes/chat');
 const websiteSubmissionsRouter = require('./routes/websiteSubmissions');
 const { requireAuth } = require('./middleware/requireAuth');
-const filingRouter = require('./routes/filing');
 
 const { supabase, isConnected } = require('./db/supabase');
 const { captureWhatsAppWebhookBody } = require('./lib/whatsappWebhookSecurity');
@@ -65,7 +64,6 @@ app.use('/api/v1/public/website', express.json({ limit: '64kb' }));
 // Authenticate large-payload routes before parsing >1 MB JSON bodies so
 // unauthenticated callers cannot force 25 MB / 5 MB buffering.
 app.use('/api/v1/documents', requireAuth, express.json({ limit: '25mb' }));
-app.use('/api/v1/filing', requireAuth, express.json({ limit: '5mb' }));
 app.use('/api/v1/telegram', express.json({ limit: '2mb' }));
 app.use('/telegram', express.json({ limit: '2mb' }));
 app.use(express.json({ limit: DEFAULT_BODY_LIMIT, verify: captureWhatsAppWebhookBody }));
@@ -99,7 +97,6 @@ app.use('/api/v1/storage-cleanup', requireAuth, require('./routes/storageCleanup
 app.use('/api/v1/notifications', requireAuth, require('./routes/notifications'));
 app.use('/api/v1/documents', requireAuth, documentsRouter);
 app.use('/api/v1/extraction', requireAuth, extractionRouter);
-app.use('/api/v1/filing', requireAuth, filingRouter);
 app.use('/api/v1/whatsapp', whatsappRouter);
 app.use('/api/v1/telegram', telegramRouter);
 // Backward-compatible webhook path for the existing Render bot configuration.
@@ -211,9 +208,6 @@ app.get('/api/v1/health/detailed', requireOpsToken, async (_req, res) => {
       'POST /api/v1/extraction/process',
       'GET  /api/v1/extraction/pending',
       'GET  /api/v1/extraction/ai-usage',
-      'GET  /api/v1/filing/forms',
-      'GET  /api/v1/filing/fields',
-      'GET  /api/v1/filing/pending-documents',
       'GET  /api/v1/whatsapp/messages',
       'GET  /api/v1/whatsapp/webhook (Meta verification)',
       'POST /api/v1/whatsapp/webhook (Incoming messages)',

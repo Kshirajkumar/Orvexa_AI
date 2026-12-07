@@ -24,6 +24,7 @@ const { buildExtractionEnvelope } = require('./extractionVersioning');
 const { validateExtractedDataQuality } = require('./extractionValidation');
 const { fetchWithRetry } = require('./providerRequest');
 const { downloadDocument } = require('./documentStorage');
+const { mapExtractionFields } = require('./extractionAliases');
 
 /**
  * Saves an immutable extraction version envelope via Supabase RPC.
@@ -40,6 +41,8 @@ async function saveExtractionVersion({
   providerRaw = null,
   fieldConfidence = {},
   fieldEvidence = {},
+  fieldSourceLabels = {},
+  aliasMappings = [],
   confidenceSource = 'provider',
   validationWarnings = [],
   extractionRunId = null,
@@ -56,6 +59,8 @@ async function saveExtractionVersion({
     providerRaw,
     fieldConfidence,
     fieldEvidence,
+    fieldSourceLabels,
+    aliasMappings,
     confidenceSource,
     validationWarnings,
     fileName: document.file_name,
@@ -83,7 +88,7 @@ async function saveExtractionVersion({
 /**
  * Parses raw provider text, extracts confidence/evidence, sanitizes, and validates schema.
  */
-function parseAndValidateExtractionOutput(rawText, docCategory) {
+function parseAndValidateExtractionOutput(rawText, docCategory, fieldAliases = new Map()) {
   if (!rawText || typeof rawText !== 'string' || !rawText.trim()) {
     const emptyResponseError = new Error('The AI extraction provider returned no usable text.');
     emptyResponseError.status = 502;
@@ -119,13 +124,21 @@ function parseAndValidateExtractionOutput(rawText, docCategory) {
       candidateData = { ...providerPayload };
     }
 
-    const sanitized = sanitizeExtractionCandidate(candidateData, docCategory);
+    const mapped = mapExtractionFields(candidateData, docCategory, fieldAliases, {
+      fieldConfidence,
+      fieldEvidence,
+    });
+    fieldConfidence = mapped.relatedFields.fieldConfidence || {};
+    fieldEvidence = mapped.relatedFields.fieldEvidence || {};
+    const sanitized = sanitizeExtractionCandidate(mapped.data, docCategory);
     const extractedData = validateExtractionData(sanitized.validData, docCategory);
     return {
       extractedData,
       providerPayload,
       fieldConfidence,
       fieldEvidence,
+      fieldSourceLabels: mapped.fieldSourceLabels,
+      aliasMappings: mapped.aliasMappings,
     };
   } catch (err) {
     if (err.status) throw err;
@@ -146,8 +159,8 @@ class GeminiProviderAdapter {
     this.timeoutMs = timeoutMs;
   }
 
-  async extract({ mimeType, base64Content, docCategory, assessmentYear, clientName }) {
-    const userPrompt = getCategoryUserPrompt(docCategory, { assessmentYear, clientName });
+  async extract({ mimeType, base64Content, docCategory, assessmentYear, clientName, fieldAliases }) {
+    const userPrompt = getCategoryUserPrompt(docCategory, { assessmentYear, clientName, fieldAliases });
     const payload = {
       systemInstruction: { parts: [{ text: ORVEXA_EXTRACTION_SYSTEM_PROMPT }] },
       contents: [{
@@ -244,6 +257,7 @@ async function processDocumentExtraction({
   downloadFn = downloadDocument,
   supabaseClient = defaultSupabase,
   extractionRunId = null,
+  fieldAliases = new Map(),
 }) {
   const docCategory = category || document.category || 'General';
   if (!SUPPORTED_EXTRACTION_CATEGORIES.includes(docCategory)) {
@@ -262,6 +276,7 @@ async function processDocumentExtraction({
     docCategory,
     assessmentYear: document.assessment_year,
     clientName: document.client_name,
+    fieldAliases,
   });
 
   const {
@@ -269,7 +284,9 @@ async function processDocumentExtraction({
     providerPayload,
     fieldConfidence,
     fieldEvidence,
-  } = parseAndValidateExtractionOutput(rawText, docCategory);
+    fieldSourceLabels,
+    aliasMappings,
+  } = parseAndValidateExtractionOutput(rawText, docCategory, fieldAliases);
 
   const validationWarnings = validateExtractedDataQuality(extractedData, docCategory);
 
@@ -283,6 +300,8 @@ async function processDocumentExtraction({
     providerRaw: providerPayload,
     fieldConfidence,
     fieldEvidence,
+    fieldSourceLabels,
+    aliasMappings,
     validationWarnings,
     extractionRunId,
     supabaseClient,

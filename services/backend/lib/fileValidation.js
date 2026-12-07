@@ -41,6 +41,13 @@ function matchesFileSignature(fileType, buffer) {
       } catch {
         return false;
       }
+    case 'JSON':
+      try {
+        const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer));
+        return Boolean(parsed) && typeof parsed === 'object';
+      } catch {
+        return false;
+      }
     default:
       return false;
   }

@@ -96,11 +96,25 @@ async function releaseUploadReservation(userId, reservationId) {
   }
 }
 
-async function saveGeneratedDocument({ userId, clientId, clientName, fileName, category, content, mimeType, assessmentYear }) {
+async function saveGeneratedDocument({
+  userId,
+  clientId,
+  clientName,
+  fileName,
+  category,
+  content,
+  mimeType,
+  assessmentYear,
+  documentId,
+  createdAt: requestedCreatedAt,
+  status = 'Extracted',
+}) {
   if (!['Extracted', 'Generated'].includes(category)) throw new Error('Generated document category is invalid.');
   if (!Buffer.isBuffer(content) || !content.length) throw new Error('Generated document content is empty.');
-  const createdAt = new Date();
-  const id = crypto.randomUUID();
+  if (!['Extracted', 'Generated'].includes(status)) throw new Error('Generated document status is invalid.');
+  const createdAt = requestedCreatedAt ? new Date(requestedCreatedAt) : new Date();
+  if (Number.isNaN(createdAt.getTime())) throw new Error('Generated document creation date is invalid.');
+  const id = documentId || crypto.randomUUID();
   const safeName = sanitizeStorageFileName(fileName);
   const objectKey = getStorageObjectKey({
     userId,
@@ -121,7 +135,7 @@ async function saveGeneratedDocument({ userId, clientId, clientName, fileName, c
 
   let uploaded;
   try {
-    uploaded = await uploadDocument(objectKey, content, mimeType);
+    uploaded = await uploadDocument(objectKey, content, mimeType, Boolean(documentId));
   } catch (error) {
     await releaseUploadReservation(userId, reservationId);
     throw error;
@@ -135,7 +149,7 @@ async function saveGeneratedDocument({ userId, clientId, clientName, fileName, c
     file_size_kb: Number((content.length / 1024).toFixed(2)),
     category,
     source: 'Upload',
-    status: 'Extracted',
+    status,
     storage_bucket: uploaded.bucket,
     storage_object_path: uploaded.objectKey,
     file_sha256: sha256(content),

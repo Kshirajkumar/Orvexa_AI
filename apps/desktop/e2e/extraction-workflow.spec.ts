@@ -34,11 +34,65 @@ async function json(route: Route, body: unknown, status = 200) {
 }
 
 async function installApiFixtures(page: Page, formCode: 'ITR1' | 'ITR2') {
+  let reviewSession: {
+    id: string;
+    client_id: string;
+    status: 'active' | 'completed' | 'cancelled';
+    items: Array<Record<string, unknown>>;
+  } | null = null;
+  let queueOrder = 0;
+
   await page.route(`${API_ORIGIN}/api/v1/**`, async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const path = url.pathname.replace('/api/v1', '');
 
+    if (path === '/extraction/review-sessions/active' && request.method() === 'GET') {
+      return json(route, { success: true, source: 'e2e', data: reviewSession });
+    }
+    if (path === '/extraction/review-sessions' && request.method() === 'POST') {
+      reviewSession = {
+        id: 'review-session-e2e-1',
+        client_id: String(request.postDataJSON().clientId),
+        status: 'active',
+        items: [],
+      };
+      return json(route, { success: true, source: 'e2e', data: reviewSession }, 201);
+    }
+    if (path.endsWith('/items') && request.method() === 'POST' && path.includes('/review-sessions/')) {
+      const body = request.postDataJSON() as { items: Array<Record<string, unknown>> };
+      const items = (body.items || []).map((item) => ({
+        id: `review-item-e2e-${++queueOrder}`,
+        session_id: reviewSession?.id,
+        document_id: item.documentId || null,
+        queue_order: queueOrder,
+        source_kind: item.sourceKind,
+        file_name: item.fileName,
+        category: item.category,
+        assessment_year: item.assessmentYear || null,
+        status: item.documentId ? 'queued' : 'waiting_upload',
+        document: null,
+        extractionEnvelope: null,
+      }));
+      if (reviewSession) reviewSession.items.push(...items);
+      return json(route, { success: true, source: 'e2e', data: items }, 201);
+    }
+    if (path.includes('/review-sessions/') && path.includes('/items/') && request.method() === 'PATCH') {
+      const itemId = path.split('/items/').at(-1) || '';
+      const item = reviewSession?.items.find((value) => value.id === itemId);
+      if (!item) return json(route, { success: false, message: 'Queue item not found.' }, 404);
+      const update = request.postDataJSON() as { status: string; documentId?: string };
+      item.status = update.status;
+      if (update.documentId) item.document_id = update.documentId;
+      if (update.status === 'approved' && reviewSession?.items.every((entry) => ['approved', 'cancelled'].includes(String(entry.status)))) {
+        reviewSession = null;
+      }
+      return json(route, { success: true, source: 'e2e', data: item });
+    }
+    if (path.startsWith('/extraction/review-sessions/') && request.method() === 'DELETE') {
+      reviewSession = null;
+      return json(route, { success: true, source: 'e2e', data: null });
+    }
     if (path === '/auth/me') {
       return json(route, { success: true, source: 'e2e', user });
     }
@@ -148,7 +202,8 @@ async function completeExtractionWorkflow(
   await expect(page.getByText('Original file')).toBeVisible();
 
   await page.getByRole('button', { name: 'Review & approve' }).click();
-  await expect(page.getByText('Review complete')).toBeVisible();
+  await expect(page.getByText('Configure extraction')).toBeVisible();
+  await expect(page.getByText('Review saved')).toBeVisible();
 }
 
 test('CA can upload, extract, review, preview, and approve an ITR-1 document', async ({ page }) => {

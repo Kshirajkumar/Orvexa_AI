@@ -1,17 +1,12 @@
 // TaxFlow.AI — API Client Service (Production Grade)
 // All API calls require Authorization header when user is authenticated.
 import {
-  extractWithOpenRouter,
   generateOpenRouterNoticeResponse,
-  getOpenRouterFallbackSettings,
-  isOpenRouterImageFile,
   type OpenRouterFallbackCallback,
   isUsingLocalOpenRouterKey,
   sendOpenRouterChat,
-  validateOpenRouterExtractionFile,
 } from './openRouter';
 import { hasOpenRouterApiKey } from './secureCredentials';
-import { CURRENT_SUPPORTED_ASSESSMENT_YEAR } from './assessmentYear';
 
 // ─── AI Provider Resolution ──────────────────────────────────────────────────
 // Single source of truth: always prefer a saved Credential-Manager key over
@@ -1225,176 +1220,6 @@ export async function verifyDocumentExtraction(documentId: string, verifiedBy = 
   return json;
 }
 
-export interface FilingUploadPurpose {
-  code: string;
-  label: string;
-  extractionCategory: string;
-}
-
-export interface FilingFormDefinition {
-  formCode: 'ITR1' | 'ITR2';
-  assessmentYear: string;
-  schemaVersion: string;
-  sourceUrl: string;
-}
-
-export interface FilingFieldDefinition {
-  formCode: string;
-  assessmentYear: string;
-  fieldKey: string;
-  canonicalKey: string;
-  type: string;
-  required: boolean;
-  source: string;
-}
-
-export interface PortalPendingDocument {
-  id: string;
-  client_id: string;
-  client_name: string | null;
-  file_name: string;
-  category: string;
-  source: string;
-  status: string;
-  assessment_year: string | null;
-  upload_purpose_code: string | null;
-  upload_purpose_text: string | null;
-  created_at: string;
-}
-
-export interface FilingCaseDocument {
-  filing_case_id: string;
-  document_id: string;
-  purpose_code: string;
-  required: boolean;
-  created_at: string;
-}
-
-export interface FilingDataVersionSummary {
-  id: string;
-  version_number: number;
-  status: 'draft' | 'approved' | 'rejected';
-  schema_version: string;
-  source_document_ids: string[];
-  created_by: string | null;
-  approved_by: string | null;
-  approved_at: string | null;
-  created_at: string;
-}
-
-export interface FilingCase {
-  id: string;
-  client_id: string;
-  user_id: string;
-  form_code: 'ITR1' | 'ITR2';
-  assessment_year: string;
-  status: 'collecting' | 'extracting' | 'needs_review' | 'approved' | 'rejected';
-  current_version: number | null;
-  approved_version: number | null;
-  created_at: string;
-  updated_at: string;
-  documents?: FilingCaseDocument[];
-  versions?: FilingDataVersionSummary[];
-}
-
-export async function fetchFilingUploadPurposes(): Promise<FilingUploadPurpose[]> {
-  const response = await authRequest<{ success: boolean; data?: FilingUploadPurpose[] }>(`${API_BASE_URL}/filing/upload-purposes`, { headers: authHeaders() }, true);
-  if (!response.success || !response.data) throw new Error('Could not load filing upload purposes.');
-  return response.data;
-}
-
-export async function fetchFilingForms(): Promise<FilingFormDefinition[]> {
-  const response = await authRequest<{ success: boolean; data?: FilingFormDefinition[] }>(`${API_BASE_URL}/filing/forms`, { headers: authHeaders() }, true);
-  if (!response.success || !response.data) throw new Error('Could not load filing form definitions.');
-  return response.data;
-}
-
-export async function fetchFilingFields(form: 'ITR1' | 'ITR2', assessmentYear = CURRENT_SUPPORTED_ASSESSMENT_YEAR): Promise<FilingFieldDefinition[]> {
-  const response = await authRequest<{ success: boolean; data?: FilingFieldDefinition[] }>(
-    `${API_BASE_URL}/filing/fields?form=${encodeURIComponent(form)}&assessmentYear=${encodeURIComponent(assessmentYear)}`,
-    { headers: authHeaders() },
-    true,
-  );
-  if (!response.success || !response.data) throw new Error('Could not load filing field definitions.');
-  return response.data;
-}
-
-export async function fetchPendingPortalFilingDocuments(): Promise<PortalPendingDocument[]> {
-  const response = await authRequest<{ success: boolean; data?: PortalPendingDocument[] }>(`${API_BASE_URL}/filing/pending-documents`, { headers: authHeaders() }, true);
-  if (!response.success || !response.data) throw new Error('Could not load portal filing documents.');
-  return response.data;
-}
-
-export async function createFilingCase(clientId: string, formCode: 'ITR1' | 'ITR2', assessmentYear = CURRENT_SUPPORTED_ASSESSMENT_YEAR): Promise<FilingCase> {
-  const response = await authRequest<{ success: boolean; data?: FilingCase; message?: string }>(
-    `${API_BASE_URL}/filing/cases`,
-    { method: 'POST', headers: authHeaders(), body: JSON.stringify({ clientId, formCode, assessmentYear }) },
-    true,
-  );
-  if (!response.success || !response.data) throw new Error(response.message || 'Could not create the filing case.');
-  return response.data;
-}
-
-export async function fetchFilingCase(caseId: string): Promise<FilingCase> {
-  const response = await authRequest<{ success: boolean; data?: FilingCase; message?: string }>(
-    `${API_BASE_URL}/filing/cases/${encodeURIComponent(caseId)}`,
-    { headers: authHeaders() },
-    true,
-  );
-  if (!response.success || !response.data) throw new Error(response.message || 'Could not load the filing case.');
-  return response.data;
-}
-
-export async function linkFilingCaseDocument(caseId: string, documentId: string, purposeCode: string, required = false): Promise<FilingCaseDocument> {
-  const response = await authRequest<{ success: boolean; data?: FilingCaseDocument; message?: string }>(
-    `${API_BASE_URL}/filing/cases/${encodeURIComponent(caseId)}/documents`,
-    { method: 'POST', headers: authHeaders(), body: JSON.stringify({ documentId, purposeCode, required }) },
-    true,
-  );
-  if (!response.success || !response.data) throw new Error(response.message || 'Could not link the document to the filing case.');
-  return response.data;
-}
-
-export async function saveFilingDataVersion(caseId: string, formData: Record<string, unknown>, sourceDocumentIds: string[] = [], schemaVersion?: string): Promise<Record<string, unknown>> {
-  const response = await authRequest<{ success: boolean; data?: Record<string, unknown>; message?: string }>(
-    `${API_BASE_URL}/filing/cases/${encodeURIComponent(caseId)}/versions`,
-    { method: 'POST', headers: authHeaders(), body: JSON.stringify({ formData, sourceDocumentIds, schemaVersion }) },
-    true,
-  );
-  if (!response.success || !response.data) throw new Error(response.message || 'Could not save the filing data version.');
-  return response.data;
-}
-
-export async function approveFilingCase(caseId: string, versionNumber: number): Promise<Record<string, unknown>> {
-  const response = await authRequest<{ success: boolean; data?: Record<string, unknown>; message?: string }>(
-    `${API_BASE_URL}/filing/cases/${encodeURIComponent(caseId)}/approve`,
-    { method: 'POST', headers: authHeaders(), body: JSON.stringify({ versionNumber }) },
-    true,
-  );
-  if (!response.success || !response.data) throw new Error(response.message || 'Could not approve the filing version.');
-  return response.data;
-}
-
-export async function rejectFilingCase(caseId: string, reason: string): Promise<{ id: string; status: string; reason: string }> {
-  const response = await authRequest<{ success: boolean; data?: { id: string; status: string; reason: string }; message?: string }>(
-    `${API_BASE_URL}/filing/cases/${encodeURIComponent(caseId)}/reject`,
-    { method: 'POST', headers: authHeaders(), body: JSON.stringify({ reason }) },
-    true,
-  );
-  if (!response.success || !response.data) throw new Error(response.message || 'Could not reject the filing case.');
-  return response.data;
-}
-
-export async function exportApprovedFilingCase(caseId: string): Promise<Record<string, unknown>> {
-  const response = await authRequest<{ success: boolean; data?: Record<string, unknown>; message?: string }>(
-    `${API_BASE_URL}/filing/cases/${encodeURIComponent(caseId)}/export`,
-    { headers: authHeaders() },
-    true,
-  );
-  if (!response.success || !response.data) throw new Error(response.message || 'Could not load the approved filing export.');
-  return response.data;
-}
-
 export interface InvoiceDuplicate {
   id: string;
   invoiceNumber: string | null;
@@ -1487,110 +1312,131 @@ async function runBackendDocumentExtraction(
 export async function processDocumentExtraction(
   documentId: string,
   category = 'General',
-  file?: File,
-  onFallback?: OpenRouterFallbackCallback,
-  clientName?: string,
-  createdAt?: string,
-  clientId?: string,
-  useLocalKey?: boolean,
   signal?: AbortSignal,
   assessmentYear?: string,
 ) {
-  // If the caller did not explicitly set useLocalKey, resolve it now.
-  // This ensures a saved Credential-Manager key is always preferred even when
-  // the localStorage toggle has not been set.
-  const isItrCategory = category === 'ITR1' || category === 'ITR2';
-  // ITR-1 and ITR-2 documents must always route through the audited backend pipeline
-  // (quarantine scan, deterministic parsing, DPDP controls, and provenance logging).
-  const shouldUseLocal = !isItrCategory && (useLocalKey ?? (await resolveAiProvider() === 'local'));
-  const fallbackEnabled = getOpenRouterFallbackSettings().enabled;
-
-  if (shouldUseLocal) {
-    const canUseLocalImage = Boolean(file && isOpenRouterImageFile(file));
-    if (!canUseLocalImage) {
-      if (!fallbackEnabled) {
-        throw new Error('The local OpenRouter key needs a JPG, PNG, WEBP, or GIF image. Enable fallback or turn off the local key setting to use the standard extraction service.');
-      }
-      const fallbackResult = await runBackendDocumentExtraction(documentId, category, signal, assessmentYear);
-      return {
-        ...fallbackResult,
-        source: 'backend_fallback',
-        message: 'Local OpenRouter supports images only; extracted via the standard service.',
-      };
-    }
-
-    try {
-      validateOpenRouterExtractionFile(file!);
-      const extraction = await extractWithOpenRouter(file!, category, onFallback, {
-        clientName,
-        signal,
-      });
-      const saved = await authRequest<{
-        success: boolean;
-        message?: string;
-        data?: Record<string, unknown>;
-      }>(
-        `${API_BASE_URL}/extraction/save`,
-        {
-          method: 'POST',
-          headers: authHeaders(),
-          signal,
-          body: JSON.stringify({
-            documentId,
-            category,
-            assessmentYear,
-            extractedData: extraction.extractedData,
-            providerScore: extraction.providerScore,
-            providerRaw: extraction.providerRaw,
-            fieldConfidence: extraction.fieldConfidence,
-            fieldEvidence: extraction.fieldEvidence,
-            model: extraction.model,
-            inputTokens: extraction.inputTokens,
-            outputTokens: extraction.outputTokens,
-            durationMs: extraction.durationMs,
-            clientName,
-            createdAt,
-            clientId,
-          }),
-        },
-        true,
-      );
-      if (!saved.success || !saved.data) {
-        throw new Error(saved.message || 'The extraction was generated, but could not be saved to this client record.');
-      }
-      return {
-        success: true,
-        source: 'openrouter',
-        message: saved.message || 'Document extracted with your local OpenRouter key.',
-        data: saved.data,
-      };
-    } catch (localError) {
-      if (signal?.aborted || (localError instanceof DOMException && localError.name === 'AbortError')) {
-        throw localError;
-      }
-      const localMessage = localError instanceof Error ? localError.message : 'Local OpenRouter extraction failed.';
-      const isDuplicateOrValidation = /already extracted|not supported yet|DUPLICATE_DOCUMENT/i.test(localMessage);
-      if (!fallbackEnabled || isDuplicateOrValidation) {
-        throw localError;
-      }
-      try {
-        const fallbackResult = await runBackendDocumentExtraction(documentId, category, signal, assessmentYear);
-        return {
-          ...fallbackResult,
-          source: 'backend_fallback',
-          message: `Local OpenRouter was unavailable (${localMessage}); extracted via the standard service.`,
-        };
-      } catch (backendError) {
-        if (signal?.aborted || (backendError instanceof DOMException && backendError.name === 'AbortError')) {
-          throw backendError;
-        }
-        const backendMessage = backendError instanceof Error ? backendError.message : 'Standard extraction failed.';
-        throw new Error(`${localMessage} Fallback also failed: ${backendMessage}`);
-      }
-    }
-  }
-
   return runBackendDocumentExtraction(documentId, category, signal, assessmentYear);
+}
+
+export interface ExtractionReviewQueueItem {
+  id: string;
+  document_id: string | null;
+  queue_order: number;
+  source_kind: 'upload' | 'cloud';
+  file_name: string;
+  category: string;
+  assessment_year: string | null;
+  status: 'waiting_upload' | 'queued' | 'uploading' | 'extracting' | 'ready_for_review' | 'approved' | 'failed' | 'cancelled';
+  error_message: string | null;
+  document?: {
+    id: string;
+    file_name: string;
+    category: string;
+    extracted_data: Record<string, unknown> | null;
+    extraction_status: string | null;
+    current_extraction_version: number | null;
+  } | null;
+  extractionEnvelope?: {
+    fields?: Record<string, { page?: number | null; raw_text?: string | null; confidence?: number | null; bbox?: number[] | null; method?: string | null }>;
+    warnings?: Array<string | { message?: string }>;
+    overall_score?: { review_score?: number | null };
+  } | null;
+}
+
+export interface ExtractionReviewSession {
+  id: string;
+  client_id: string;
+  status: 'active' | 'completed' | 'cancelled';
+  created_at: string;
+  updated_at: string;
+  items: ExtractionReviewQueueItem[];
+}
+
+async function extractionSessionRequest(url: string, method: string, body?: unknown) {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${url}`, {
+      method,
+      headers: authHeaders(),
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new Error('The durable extraction review service is unavailable. Your stored source files are unchanged.');
+  }
+  let result: any;
+  try {
+    result = await response.json();
+  } catch {
+    throw new Error(`The extraction review service returned an invalid response (HTTP ${response.status}).`);
+  }
+  if (!response.ok || !result.success) {
+    throw new Error(result.message || `The extraction review request failed (HTTP ${response.status}).`);
+  }
+  return result.data;
+}
+
+export async function fetchActiveExtractionReviewSession(): Promise<ExtractionReviewSession | null> {
+  return extractionSessionRequest('/extraction/review-sessions/active', 'GET');
+}
+
+export async function startExtractionReviewSession(clientId: string): Promise<Pick<ExtractionReviewSession, 'id' | 'client_id' | 'status'>> {
+  return extractionSessionRequest('/extraction/review-sessions', 'POST', { clientId });
+}
+
+export async function appendExtractionReviewSessionItems(
+  sessionId: string,
+  items: Array<{
+    documentId?: string | null;
+    sourceKind: 'upload' | 'cloud';
+    fileName: string;
+    category: string;
+    assessmentYear?: string | null;
+  }>,
+): Promise<ExtractionReviewQueueItem[]> {
+  return extractionSessionRequest(`/extraction/review-sessions/${encodeURIComponent(sessionId)}/items`, 'POST', { items });
+}
+
+export async function updateExtractionReviewSessionItem(
+  sessionId: string,
+  itemId: string,
+  update: {
+    status: ExtractionReviewQueueItem['status'];
+    documentId?: string | null;
+    errorMessage?: string;
+  },
+): Promise<ExtractionReviewQueueItem> {
+  return extractionSessionRequest(
+    `/extraction/review-sessions/${encodeURIComponent(sessionId)}/items/${encodeURIComponent(itemId)}`,
+    'PATCH',
+    update,
+  );
+}
+
+export async function cancelExtractionReviewSession(sessionId: string): Promise<void> {
+  await extractionSessionRequest(`/extraction/review-sessions/${encodeURIComponent(sessionId)}`, 'DELETE');
+}
+
+export interface ExtractionFieldAlias {
+  id: string | null;
+  aliasLabel: string;
+  canonicalField: string;
+  source: 'system' | 'practice';
+}
+
+export async function fetchExtractionFieldAliases(category: string): Promise<{ aliases: ExtractionFieldAlias[]; canonicalFields: string[] }> {
+  return extractionSessionRequest(`/extraction/aliases?category=${encodeURIComponent(category)}`, 'GET');
+}
+
+export async function saveExtractionFieldAlias(input: {
+  category: string;
+  aliasLabel: string;
+  canonicalField: string;
+}): Promise<ExtractionFieldAlias> {
+  return extractionSessionRequest('/extraction/aliases', 'POST', input);
+}
+
+export async function deleteExtractionFieldAlias(aliasId: string): Promise<void> {
+  await extractionSessionRequest(`/extraction/aliases/${encodeURIComponent(aliasId)}`, 'DELETE');
 }
 
 // ─── WhatsApp API ──────────────────────────────────────────────

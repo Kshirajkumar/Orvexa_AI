@@ -38,8 +38,9 @@ TaxFlow.AI does **not** currently certify tax returns, replace a government fili
 ### AI-assisted extraction and review
 
 - Extraction categories: GST invoice, Form 16, income-tax document, bank statement, tax notice, and general document.
-- Backend Gemini extraction for stored documents.
-- Optional local OpenRouter-key extraction from the Windows desktop; the key is kept in Windows Credential Manager and document images are sent directly to OpenRouter.
+- Backend-only hybrid extraction for private-cloud documents: the isolated worker runs intake/security checks and deterministic readers before the configured Gemini provider is used for valid files without deterministic results.
+- Per-file document purpose selection for local uploads and files selected from a client's private Raw folder.
+- Local OpenRouter credentials are not used for document files and remain scoped to chat/notice features.
 - Strict category-specific field/type validation before extraction data is saved.
 - Extraction queue, pending review, source document access, correction, approval/rejection, and review history.
 - AI usage logging for backend extraction requests.
@@ -66,8 +67,8 @@ The following features are implemented but are not enabled by code alone:
 
 1. Supabase database, RLS, private `taxflow-intake` bucket, and the required migrations.
 2. Backend authentication and server configuration, including Supabase keys and the deployment API URL.
-3. Gemini extraction through `GEMINI_API_KEY`.
-4. OpenRouter local extraction through the device credential setup.
+3. Gemini provider extraction through the server-side provider configuration.
+4. OpenRouter chat/notice requests through the device credential setup, if enabled.
 5. Telegram bot, relay, webhook secret, and client-portal URL.
 6. WhatsApp Business credentials, webhook verification, and Meta signature configuration.
 7. Resend credentials and sender configuration for email notifications.

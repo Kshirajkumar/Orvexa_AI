@@ -34,10 +34,13 @@ test('extraction failure status is scoped to the verified document client', () =
   assert.doesNotMatch(routeSource, /\.update\(\{ extraction_status: 'extraction_failed',[\s\S]{0,220}\.eq\('id', documentId\);/);
 });
 
-test('successful extraction saves an extraction version for GST and local-key paths', () => {
+test('successful extraction saves versions through the server-owned worker and provider paths', () => {
   assert.doesNotMatch(routeSource, /doc\.category === 'GST' \? null : await saveExtractionVersion/);
   assert.doesNotMatch(routeSource, /document\.category === 'GST' \? null : await saveExtractionVersion/);
   assert.match(routeSource, /const docCategory = category \|\| doc\.category \|\| 'General'/);
+  assert.match(routeSource, /versionKind: 'deterministic'/);
+  assert.match(routeSource, /processDocumentExtraction/);
+  assert.doesNotMatch(routeSource, /openrouter_local|usage_source: 'client_reported'/);
 });
 
 test('extraction history and restore stay separate from physical file versions', () => {
@@ -54,7 +57,7 @@ test('provider attempts have durable run metadata and usage provenance', () => {
   assert.match(routeSource, /startExtractionRun/);
   assert.match(routeSource, /finishExtractionRun/);
   assert.match(routeSource, /usage_source: 'provider_response'/);
-  assert.match(routeSource, /usage_source: 'client_reported'/);
+  assert.doesNotMatch(routeSource, /usage_source: 'client_reported'/);
   assert.match(runsSql, /CREATE TABLE IF NOT EXISTS public\.extraction_runs/);
   assert.match(runsSql, /ALTER TABLE public\.ai_usage_log/);
   assert.match(repairSql, /NULLIF\(p_data->>'extraction_run_id', ''\)::uuid/);

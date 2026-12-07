@@ -24,7 +24,7 @@ test('desktop dev preflight is answered before protected API authentication', as
 
   const app = express();
   app.use(cors(corsOptions));
-  app.use('/api/v1/filing', (_req, res) => {
+  app.use('/api/v1/extraction', (_req, res) => {
     res.status(401).json({ success: false });
   });
 
@@ -36,7 +36,7 @@ test('desktop dev preflight is answered before protected API authentication', as
     else process.env.NODE_ENV = previousNodeEnv;
   });
 
-  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/v1/filing/fields`, {
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/v1/extraction/pending`, {
     method: 'OPTIONS',
     headers: {
       Origin: 'http://localhost:5173',

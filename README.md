@@ -73,8 +73,9 @@ To set up or refresh your Supabase database:
    - Auto-healing queries for clients missing country association.
 3. **Document lifecycle**: Apply [`services/backend/db/document_lifecycle.sql`](services/backend/db/document_lifecycle.sql) and then [`services/backend/db/document_lifecycle_fk_indexes.sql`](services/backend/db/document_lifecycle_fk_indexes.sql) before using document versioning and durable storage cleanup.
 4. **Invoice review and export**: Apply [`services/backend/db/invoice_review_workflow.sql`](services/backend/db/invoice_review_workflow.sql), then [`services/backend/db/invoice_review_source_idx.sql`](services/backend/db/invoice_review_source_idx.sql). These add duplicate-aware invoice review, review/version history, and the database functions used to save approved JSON exports. They require the core schema and document lifecycle migrations. If the workflow script was previously installed, reapply it to update the export-version category check.
-5. **Telegram and client portal**: From `services/backend`, run `npm run migrate:telegram` with `DATABASE_URL` set for the same project. Follow the [Telegram integration guide](docs/telegram-integration.md) for portal, bucket, and relay setup.
-6. **Backend worker permissions**: After applying the document lifecycle, inbox automation, and website email outbox schemas, run [`services/backend/db/backend_worker_permissions.sql`](services/backend/db/backend_worker_permissions.sql) in the same project's Supabase SQL Editor. This grants worker access only to `service_role`; never grant these permissions to `anon` or `authenticated`.
+5. **Unified extraction profiles and review queue**: First confirm the target already has the extraction-versioning schema (`extraction_versions`, `extraction_runs`, and the `save_extraction_version`/`approve_extraction_version` functions), as well as the document lifecycle columns. Then apply [`services/backend/db/extraction_field_aliases.sql`](services/backend/db/extraction_field_aliases.sql), [`services/backend/db/extraction_review_sessions.sql`](services/backend/db/extraction_review_sessions.sql), and [`services/backend/db/reviewed_extraction_artifacts.sql`](services/backend/db/reviewed_extraction_artifacts.sql), in that order. These add system/practice field aliases, one active client queue per user with resumable item states, and a private immutable JSON artifact for every approved extraction category. Existing databases may have obtained the prerequisite schema through different historical migration scripts; inspect the live schema before applying older overlapping extraction migrations. Do not apply these scripts to production until the target project has been backed up and the prerequisites confirmed.
+6. **Telegram and client portal**: From `services/backend`, run `npm run migrate:telegram` with `DATABASE_URL` set for the same project. Follow the [Telegram integration guide](docs/telegram-integration.md) for portal, bucket, and relay setup.
+7. **Backend worker permissions**: After applying the document lifecycle, inbox automation, and website email outbox schemas, run [`services/backend/db/backend_worker_permissions.sql`](services/backend/db/backend_worker_permissions.sql) in the same project's Supabase SQL Editor. This grants worker access only to `service_role`; never grant these permissions to `anon` or `authenticated`.
 
 ---
 
@@ -158,8 +159,10 @@ Base URL: `http://localhost:5000/api/v1`
 | `/auth/*`, `/client-portal/*` | Multiple | Staff authentication and client portal workflows |
 | `/clients/*`, `/documents/*` | Multiple | Client and private document management, downloads, versions, and review status |
 | `/extraction/process` | `POST` | Run configured backend AI extraction on a stored document |
-| `/extraction/save` | `POST` | Validate and save extraction results created with the local OpenRouter-key mode |
-| `/extraction/review` | `POST` | Save reviewed GST invoice data, detect duplicates, and complete the versioned export workflow |
+| `/extraction/aliases` | `GET`, `POST`; `DELETE /extraction/aliases/:id` | Read system aliases and manage practice-owned overrides for a document category |
+| `/extraction/review-sessions/*` | Multiple | Create, resume, update, and cancel a durable one-client review queue |
+| `/extraction/save` | `POST` | Retired; returns `410` because extraction results must come from the backend pipeline |
+| `/extraction/review` | `POST` | Save reviewed GST invoice data, detect duplicates, and save its common private reviewed JSON artifact |
 | `/extraction/pending`, `/extraction/ai-usage` | `GET` | Review queue and AI usage |
 | `/deadlines/*`, `/generate/*` | Multiple | Compliance deadlines and generated outputs |
 | `/schedules/*`, `/templates/*`, `/telegram/*`, `/whatsapp/*` | Multiple | Messaging, templates, scheduled reminders, and webhooks |
@@ -181,6 +184,7 @@ The detailed status classification is maintained in [docs/product-status.md](doc
 - [ ] Automated end-to-end integration test suite (the backend currently has Node.js unit tests; `npm test` runs them)
 - [ ] Multi-staff role permissions (Partner, Senior Associate, Article Trainee)
 - [x] Reviewed GST invoice records with private, versioned JSON exports (requires the invoice-review migrations)
+- [x] Practice-owned extraction field-alias overrides, durable single-client review sessions, sequential review, and private reviewed JSON artifacts (requires the unified extraction migrations)
 - [ ] Official-schema GSTR-1, GSTR-3B, and ITR filing outputs and government submission after explicit human approval
 - [ ] Agent-run orchestration with visible plans, live action stream, and review gates across complete filing tasks
 - [ ] Books, inventory, bank reconciliation, e-invoicing/e-way bills, payroll, reporting, and multi-staff permissions

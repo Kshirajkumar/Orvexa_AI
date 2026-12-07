@@ -12,7 +12,6 @@ const NAV: Array<{ g: string; items: Array<[Page, string, string]> }> = [
     items: [
       ['extract', 'Invoice Extraction', 'scan'],
       ['extraction-review', 'Data Extraction Review', 'table'],
-      ['filing', 'ITR Filing Cases', 'file'],
       ['whatsapp', 'Client Inbox', 'chat'],
       ['files', 'Client Folders', 'folder'],
       ['deadlines', 'Deadlines', 'cal'],
