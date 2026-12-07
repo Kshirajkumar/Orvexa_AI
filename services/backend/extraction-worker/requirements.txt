@@ -1,5 +1,8 @@
-# Pure file-extraction worker dependencies (Phase 1+):
-# No Supabase, database, or network client packages are permitted here.
-# Phase 2+ parsers (pdfplumber, pypdfium2, openpyxl, python-calamine, opencv-python-headless, pytesseract, python-magic)
-# will be added incrementally as each tier is implemented.
-jsonschema>=4.23.0
+# Pure file-extraction worker dependencies.
+# Native Tesseract OCR must also be installed on the host and available on PATH.
+jsonschema>=4.23.0,<5
+pdfplumber>=0.11.4,<0.12
+pypdfium2>=4.30,<5
+openpyxl>=3.1.5,<4
+Pillow>=10.4,<13
+pytesseract>=0.3.13,<0.4

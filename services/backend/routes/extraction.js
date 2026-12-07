@@ -31,7 +31,7 @@ const { compareExtractionVersions } = require('../lib/extractionVersioning');
 const { startExtractionRun, finishExtractionRun } = require('../lib/extractionRuns');
 const { validateExtractedDataQuality } = require('../lib/extractionValidation');
 const { fetchWithRetry } = require('../lib/providerRequest');
-const { getWorkerDisposition } = require('../lib/hybridExtraction');
+const { getWorkerDisposition, hasUsableExtractionData } = require('../lib/hybridExtraction');
 const {
   getExtractionAliases,
   mapExtractionFields,
@@ -524,51 +524,54 @@ router.post('/process', async (req, res) => {
         mapped.extractedData = aliased.data;
         mapped.fieldConfidence = aliased.relatedFields.fieldConfidence || {};
         mapped.fieldEvidence = aliased.relatedFields.fieldEvidence || {};
-        try {
-          validateExtractionData(mapped.extractedData, docCategory);
-        } catch {
-          const invalidWorkerResult = new Error('The deterministic extractor returned fields outside the selected extraction profile.');
-          invalidWorkerResult.status = 502;
-          throw invalidWorkerResult;
-        }
-        const qualityWarnings = validateExtractedDataQuality(mapped.extractedData, docCategory);
-        const combinedWarnings = [...mapped.reviewWarnings, ...qualityWarnings];
-        const versionResult = await saveExtractionVersion({
-          userId: req.user.id,
-          document: doc,
-          data: mapped.extractedData,
-          category: docCategory,
-          versionKind: 'deterministic',
-          fieldConfidence: mapped.fieldConfidence,
-          fieldEvidence: mapped.fieldEvidence,
-          fieldSourceLabels: aliased.fieldSourceLabels,
-          aliasMappings: aliased.aliasMappings,
-          confidenceSource: 'deterministic_worker',
-          validationWarnings: combinedWarnings,
-          supabaseClient: supabase,
-        });
-        const { data: updatedDoc, error: updateErr } = await supabase
-          .from('documents_metadata')
-          .update({
-            status: 'Extracted',
-            extraction_status: 'completed',
-            extracted_data: mapped.extractedData,
+        if (hasUsableExtractionData(mapped.extractedData, docCategory)) {
+          try {
+            validateExtractionData(mapped.extractedData, docCategory);
+          } catch {
+            const invalidWorkerResult = new Error('The deterministic extractor returned fields outside the selected extraction profile.');
+            invalidWorkerResult.status = 502;
+            throw invalidWorkerResult;
+          }
+          const qualityWarnings = validateExtractedDataQuality(mapped.extractedData, docCategory);
+          const combinedWarnings = [...mapped.reviewWarnings, ...qualityWarnings];
+          const versionResult = await saveExtractionVersion({
+            userId: req.user.id,
+            document: doc,
+            data: mapped.extractedData,
             category: docCategory,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', doc.id)
-          .eq('client_id', doc.client_id)
-          .select()
-          .single();
-        if (updateErr) throw updateErr;
-        return res.json({
-          success: true,
-          source: 'deterministic_worker',
-          data: updatedDoc,
-          extraction_version: versionResult?.version || null,
-          extraction_envelope: versionResult?.envelope || null,
-          review_warnings: combinedWarnings,
-        });
+            versionKind: 'deterministic',
+            fieldConfidence: mapped.fieldConfidence,
+            fieldEvidence: mapped.fieldEvidence,
+            fieldSourceLabels: aliased.fieldSourceLabels,
+            aliasMappings: aliased.aliasMappings,
+            confidenceSource: 'deterministic_worker',
+            validationWarnings: combinedWarnings,
+            supabaseClient: supabase,
+          });
+          const { data: updatedDoc, error: updateErr } = await supabase
+            .from('documents_metadata')
+            .update({
+              status: 'Extracted',
+              extraction_status: 'completed',
+              extracted_data: mapped.extractedData,
+              category: docCategory,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', doc.id)
+            .eq('client_id', doc.client_id)
+            .select()
+            .single();
+          if (updateErr) throw updateErr;
+          return res.json({
+            success: true,
+            source: 'deterministic_worker',
+            data: updatedDoc,
+            extraction_version: versionResult?.version || null,
+            extraction_envelope: versionResult?.envelope || null,
+            review_warnings: combinedWarnings,
+          });
+        }
+        console.info(`[Extraction] Deterministic worker found no usable ${docCategory} fields for doc=${doc.id}; falling back to Gemini.`);
       }
     } catch (workerError) {
       console.error(`[Extraction] Intake worker failed for doc=${doc.id}:`, workerError.message);

@@ -1,0 +1,109 @@
+"""Regression tests for choosing the deterministic PDF and OCR extraction tiers."""
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from extraction_worker.cli import run_extraction
+from extraction_worker.extractors.digital_pdf import PdfPasswordRequiredError
+from extraction_worker.models import CanonicalRecord, SourceLocation, ValidationEntry
+
+
+class CliRoutingTests(unittest.TestCase):
+    def test_digital_pdf_text_is_classified_and_uses_tier1_records(self) -> None:
+        record = CanonicalRecord(
+            doc_id="doc_pdf",
+            doc_type="form16_part_b",
+            client_id="client_1",
+            firm_id="firm_1",
+            fy="2025-26",
+            ay="2026-27",
+            field="gross_salary",
+            value=1250000.0,
+            raw_value="12,50,000",
+            source=SourceLocation(page=1, bbox=None, text="Gross Salary: 12,50,000"),
+            method="pdf_text",
+            engine_version="test",
+            pipeline_version="test",
+            validation=[ValidationEntry(rule="test", status="pass")],
+        )
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            tmp.write(b"%PDF-1.7\n")
+            input_path = Path(tmp.name)
+
+        try:
+            with patch(
+                "extraction_worker.cli.extract_digital_pdf",
+                return_value=([record], "FORM NO. 16 PART B\nGross Salary: 12,50,000"),
+            ) as digital_pdf, patch("extraction_worker.cli.extract_ocr") as ocr:
+                result = run_extraction(
+                    input_path,
+                    doc_id="doc_pdf",
+                    client_id="client_1",
+                    firm_id="firm_1",
+                    fy="2025-26",
+                    ay="2026-27",
+                    doc_type="form16_part_b",
+                )
+
+            self.assertEqual(result["classification"]["route_tier"], "tier1_digital_pdf")
+            self.assertEqual(result["records"][0]["field"], "gross_salary")
+            digital_pdf.assert_called_once()
+            ocr.assert_not_called()
+        finally:
+            input_path.unlink(missing_ok=True)
+
+    def test_pdf_without_a_text_layer_is_sent_to_ocr(self) -> None:
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            tmp.write(b"%PDF-1.7\n")
+            input_path = Path(tmp.name)
+
+        try:
+            with patch("extraction_worker.cli.extract_digital_pdf", return_value=([], "")), patch(
+                "extraction_worker.cli.extract_ocr", return_value=([], "")
+            ) as ocr:
+                result = run_extraction(
+                    input_path,
+                    doc_id="doc_scan",
+                    client_id="client_1",
+                    firm_id="firm_1",
+                    fy="2025-26",
+                    ay="2026-27",
+                    doc_type="general",
+                )
+
+            self.assertEqual(result["classification"]["route_tier"], "tier2_ocr")
+            ocr.assert_called_once()
+        finally:
+            input_path.unlink(missing_ok=True)
+
+    def test_password_protected_pdf_still_returns_awaiting_password(self) -> None:
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            tmp.write(b"%PDF-1.7\n")
+            input_path = Path(tmp.name)
+
+        try:
+            with patch(
+                "extraction_worker.cli.extract_digital_pdf",
+                side_effect=PdfPasswordRequiredError(),
+            ), patch("extraction_worker.cli.extract_ocr") as ocr:
+                result = run_extraction(
+                    input_path,
+                    doc_id="doc_locked",
+                    client_id="client_1",
+                    firm_id="firm_1",
+                    fy="2025-26",
+                    ay="2026-27",
+                    doc_type="general",
+                )
+
+            self.assertEqual(result["pipeline_state"], "AWAITING_PASSWORD")
+            self.assertEqual(result["error"]["code"], "AWAITING_PASSWORD")
+            ocr.assert_not_called()
+        finally:
+            input_path.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

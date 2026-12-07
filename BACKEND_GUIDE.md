@@ -117,6 +117,8 @@ Before enabling account deletion on an existing Supabase project, apply `service
 
 ### 4.1 AI (Google Gemini)
 - **Provider routing**: Document extraction always starts with the isolated backend worker and uses the configured backend Gemini provider only when deterministic extraction returns no usable fields. Worker execution or invalid-output failures stop the run; they are not silently bypassed with a provider call. OpenRouter device credentials remain limited to separate chat and notice features; they never receive document-extraction files.
+- **Worker runtime**: Install `services/backend/extraction-worker/requirements.txt` in the Python environment used by the backend. Install the native Tesseract OCR executable separately on the backend host and ensure it is available on `PATH`; `pytesseract` alone is not an OCR engine. CI installs and verifies both runtime layers.
+- **PDF routing**: The worker reads a PDF's text layer before classification, uses deterministic text extraction for digital PDFs, and routes PDFs with no usable text layer through OCR. Password-protected PDFs remain in the explicit `AWAITING_PASSWORD` state.
 - **Extraction output**: Validate extracted fields against the category schema before saving. Keep the structured result in Supabase document metadata. Do not invent confidence scores or return sample extraction data as a successful AI result.
 - **Logging**: Every AI request must be logged in the `ai_usage_log` table in Supabase for auditing and cost tracking.
 

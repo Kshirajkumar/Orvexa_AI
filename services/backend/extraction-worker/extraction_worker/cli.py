@@ -50,11 +50,29 @@ def run_extraction(
             "records": [],
         }
 
+    pdf_records = []
+    pdf_password_error = None
+    classification_text = text_sample
+    if mime == "application/pdf":
+        try:
+            pdf_records, classification_text = extract_digital_pdf(
+                data,
+                doc_id=doc_id,
+                client_id=client_id,
+                firm_id=firm_id,
+                fy=fy,
+                ay=ay,
+                doc_type=doc_type,
+                password=pdf_password,
+            )
+        except PdfPasswordRequiredError as exc:
+            pdf_password_error = exc
+
     classification = classify_document(
         mime=mime,
         data=data,
         filename=input_path.name,
-        text_sample=text_sample,
+        text_sample=classification_text,
         declared_doc_type=doc_type,
     )
     if classification.is_aadhaar_card:
@@ -70,6 +88,23 @@ def run_extraction(
             "pipeline_state": "QUARANTINED",
             "classification": asdict(classification),
             "error": {"code": "AADHAAR_UPLOAD_BLOCKED", "message": "Full Aadhaar card uploads are not permitted."},
+            "records": [],
+        }
+
+    if pdf_password_error:
+        logger.info("Password required for doc_id=%s", doc_id)
+        return {
+            "pipeline_version": PIPELINE_VERSION,
+            "doc_id": doc_id,
+            "client_id": client_id,
+            "firm_id": firm_id,
+            "fy": fy,
+            "ay": ay,
+            "mime": mime,
+            "doc_type": classification.doc_type,
+            "pipeline_state": "AWAITING_PASSWORD",
+            "classification": asdict(classification),
+            "error": {"code": pdf_password_error.code, "message": str(pdf_password_error)},
             "records": [],
         }
 
@@ -114,34 +149,8 @@ def run_extraction(
             )
             pipeline_state = "EXTRACTED"
     elif classification.route_tier == "tier1_digital_pdf":
-        try:
-            records, _ = extract_digital_pdf(
-                data,
-                doc_id=doc_id,
-                client_id=client_id,
-                firm_id=firm_id,
-                fy=fy,
-                ay=ay,
-                doc_type=classification.doc_type,
-                password=pdf_password,
-            )
-            pipeline_state = "EXTRACTED"
-        except PdfPasswordRequiredError as exc:
-            logger.info("Password required for doc_id=%s", doc_id)
-            return {
-                "pipeline_version": PIPELINE_VERSION,
-                "doc_id": doc_id,
-                "client_id": client_id,
-                "firm_id": firm_id,
-                "fy": fy,
-                "ay": ay,
-                "mime": mime,
-                "doc_type": classification.doc_type,
-                "pipeline_state": "AWAITING_PASSWORD",
-                "classification": asdict(classification),
-                "error": {"code": exc.code, "message": str(exc)},
-                "records": [],
-            }
+        records = pdf_records
+        pipeline_state = "EXTRACTED"
     elif classification.route_tier == "tier2_ocr":
         records, _ = extract_ocr(
             data,
