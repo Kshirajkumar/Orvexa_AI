@@ -84,6 +84,13 @@ async function installApiFixtures(page: Page, formCode: 'ITR1' | 'ITR2') {
       const update = request.postDataJSON() as { status: string; documentId?: string };
       item.status = update.status;
       if (update.documentId) item.document_id = update.documentId;
+      if (update.status === 'ready_for_review') {
+        item.document = { extracted_data: { ...extractedData } };
+        item.extractionEnvelope = {
+          warnings: [{ message: 'Verify the taxpayer name against the source document.' }],
+          overall_score: { review_score: 0.84 },
+        };
+      }
       if (update.status === 'approved' && reviewSession?.items.every((entry) => ['approved', 'cancelled'].includes(String(entry.status)))) {
         reviewSession = null;
       }
@@ -116,13 +123,14 @@ async function installApiFixtures(page: Page, formCode: 'ITR1' | 'ITR2') {
       return json(route, { success: true, source: 'e2e', data: [] });
     }
     if (path === '/documents' && request.method() === 'POST') {
+      const body = request.postDataJSON() as { fileName: string };
       return json(route, {
         success: true,
         source: 'e2e',
         data: {
           id: documentId,
           client_id: clientId,
-          file_name: formCode === 'ITR2' ? 'itr2-ay2026.pdf' : 'itr1-ay2026.pdf',
+          file_name: body.fileName,
           category: formCode,
           status: 'Pending',
         },
@@ -167,6 +175,7 @@ async function completeExtractionWorkflow(
   formCode: 'ITR1' | 'ITR2',
   formLabel: string,
   fileName: string,
+  nextFileName?: string,
 ) {
   await page.addInitScript(({ session }) => {
     localStorage.setItem('taxflow_session', JSON.stringify(session));
@@ -184,12 +193,21 @@ async function completeExtractionWorkflow(
 
   await page.getByRole('button', { name: `${formLabel} Structured fields` }).click();
   const fileInput = page.locator('input[type="file"]').first();
-  await fileInput.setInputFiles({
+  const firstFile = {
     name: fileName,
     mimeType: 'application/pdf',
     buffer: Buffer.from('%PDF-1.4\n% E2E fixture\n'),
-  });
+  };
+  await fileInput.setInputFiles(nextFileName ? [
+    firstFile,
+    {
+      name: nextFileName,
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4\n% E2E fixture 2\n'),
+    },
+  ] : firstFile);
   await expect(page.getByText(fileName, { exact: true })).toBeVisible();
+  if (nextFileName) await expect(page.getByText(nextFileName, { exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: /Upload & extract/i }).click();
   await expect(page.getByText('Extracted data')).toBeVisible();
@@ -200,8 +218,13 @@ async function completeExtractionWorkflow(
   await expect(page.getByText('AI review signals')).toBeVisible();
   await expect(page.getByText(/Verify the taxpayer name/)).toBeVisible();
   await expect(page.getByText('Original file')).toBeVisible();
+  await expect(page.getByText(fileName, { exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Review & approve' }).click();
+  if (nextFileName) {
+    await expect(page.getByText(nextFileName, { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Review & approve' }).click();
+  }
   await expect(page.getByText('Configure extraction')).toBeVisible();
   await expect(page.getByText('Review saved')).toBeVisible();
 }
@@ -212,4 +235,8 @@ test('CA can upload, extract, review, preview, and approve an ITR-1 document', a
 
 test('CA can upload, extract, review, preview, and approve an ITR-2 document', async ({ page }) => {
   await completeExtractionWorkflow(page, 'ITR2', 'ITR-2', 'itr2-ay2026.pdf');
+});
+
+test('CA is advanced to the next queued document after approving the current file', async ({ page }) => {
+  await completeExtractionWorkflow(page, 'ITR1', 'ITR-1 (Sahaj)', 'itr1-first.pdf', 'itr1-next.pdf');
 });

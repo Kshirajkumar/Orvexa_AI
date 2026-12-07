@@ -766,6 +766,7 @@ export function ExtractPage() {
     if (queueRunningRef.current) return;
     queueRunningRef.current = true;
     cancelRequested.current = false;
+    let hasSelectedReviewResult = queueRef.current.some((item) => item.status === 'done' && item.extractedData);
 
     try {
       while (!cancelRequested.current) {
@@ -867,7 +868,10 @@ export function ExtractPage() {
             documentId: currentDocId,
           });
           await persistSessionItem(nextItem, 'ready_for_review', currentDocId);
-          setActiveResultId(nextItem.id);
+          if (!hasSelectedReviewResult) {
+            setActiveResultId(nextItem.id);
+            hasSelectedReviewResult = true;
+          }
           setRawRefreshNonce((n) => n + 1);
 
           emitToast({
