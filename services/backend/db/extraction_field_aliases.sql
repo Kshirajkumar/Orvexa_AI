@@ -91,4 +91,5 @@ WHERE NOT EXISTS (
   WHERE existing.owner_user_id IS NULL
     AND existing.category = seed.category
     AND existing.normalized_alias = seed.normalized_alias
-);
+)
+ON CONFLICT (category, normalized_alias) WHERE owner_user_id IS NULL DO NOTHING;
