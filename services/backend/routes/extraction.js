@@ -32,6 +32,7 @@ const { compareExtractionVersions } = require('../lib/extractionVersioning');
 const { getConfiguredGeminiUsageCost, startExtractionRun, finishExtractionRun } = require('../lib/extractionRuns');
 const { isGeminiDocumentProcessingApproved } = require('../lib/extractionPolicy');
 const { validateExtractedDataQuality } = require('../lib/extractionValidation');
+const { getExtractionProfileCoverage } = require('../lib/extractionProfiles');
 const { fetchWithRetry } = require('../lib/providerRequest');
 const { getWorkerDisposition, hasUsableExtractionData } = require('../lib/hybridExtraction');
 const {
@@ -545,50 +546,62 @@ router.post('/process', async (req, res) => {
             throw invalidWorkerResult;
           }
           const qualityWarnings = validateExtractedDataQuality(mapped.extractedData, docCategory);
-          const combinedWarnings = [...mapped.reviewWarnings, ...qualityWarnings, {
-            code: 'COMPLETENESS_PROFILE_REQUIRED',
-            message: 'No category-specific required-field profile is configured. Review all available fields and the original document before approval.',
+          const coverage = getExtractionProfileCoverage(mapped.extractedData, docCategory);
+          const completenessWarnings = coverage.complete ? [] : [{
+            code: 'REQUIRED_FIELDS_MISSING',
+            message: `The ${docCategory} extraction profile is incomplete. Missing one field from each group: ${coverage.missingGroups.map(group => group.join(' or ')).join('; ')}.`,
             status: 'review',
           }];
-          const versionResult = await saveExtractionVersion({
-            userId: req.user.id,
-            document: doc,
-            data: mapped.extractedData,
-            category: docCategory,
-            versionKind: 'deterministic',
-            fieldConfidence: mapped.fieldConfidence,
-            fieldEvidence: mapped.fieldEvidence,
-            fieldSourceLabels: aliased.fieldSourceLabels,
-            aliasMappings: aliased.aliasMappings,
-            confidenceSource: 'deterministic_worker',
-            validationWarnings: combinedWarnings,
-            supabaseClient: supabase,
-          });
-          const { data: updatedDoc, error: updateErr } = await supabase
-            .from('documents_metadata')
-            .update({
-              status: 'Extracted',
-              extraction_status: 'needs_review',
-              pipeline_state: 'NEEDS_REVIEW',
-              extracted_data: mapped.extractedData,
+          const combinedWarnings = [...mapped.reviewWarnings, ...qualityWarnings, ...completenessWarnings];
+          const geminiApproved = isGeminiDocumentProcessingApproved();
+          if (!coverage.complete && geminiApproved && !pdfPassword) {
+            console.info(`[Extraction] Deterministic ${docCategory} result is incomplete for doc=${doc.id}; attempting approved Gemini fallback.`);
+          } else {
+            const versionResult = await saveExtractionVersion({
+              userId: req.user.id,
+              document: doc,
+              data: mapped.extractedData,
               category: docCategory,
-              updated_at: new Date().toISOString(),
-            })
-            .eq('id', doc.id)
-            .eq('client_id', doc.client_id)
-            .select()
-            .single();
-          if (updateErr) throw updateErr;
-          return res.json({
-            success: true,
-            source: 'deterministic_worker',
-            data: updatedDoc,
-            extraction_version: versionResult?.version || null,
-            extraction_envelope: versionResult?.envelope || null,
-            review_warnings: combinedWarnings,
-          });
+              versionKind: 'deterministic',
+              fieldConfidence: mapped.fieldConfidence,
+              fieldEvidence: mapped.fieldEvidence,
+              fieldSourceLabels: aliased.fieldSourceLabels,
+              aliasMappings: aliased.aliasMappings,
+              confidenceSource: 'deterministic_worker',
+              validationWarnings: combinedWarnings,
+              supabaseClient: supabase,
+            });
+            const { data: updatedDoc, error: updateErr } = await supabase
+              .from('documents_metadata')
+              .update({
+                status: 'Extracted',
+                extraction_status: 'needs_review',
+                pipeline_state: 'NEEDS_REVIEW',
+                extracted_data: mapped.extractedData,
+                category: docCategory,
+                updated_at: new Date().toISOString(),
+              })
+              .eq('id', doc.id)
+              .eq('client_id', doc.client_id)
+              .select()
+              .single();
+            if (updateErr) throw updateErr;
+            return res.json({
+              success: true,
+              source: 'deterministic_worker',
+              message: coverage.complete
+                ? 'Deterministic extraction is ready for human review.'
+                : geminiApproved
+                  ? 'Partial deterministic extraction is saved for human review; Gemini was not used for this password-protected original.'
+                  : 'Partial deterministic extraction is saved for human review; required profile fields are missing and Gemini fallback is disabled.',
+              data: updatedDoc,
+              extraction_version: versionResult?.version || null,
+              extraction_envelope: versionResult?.envelope || null,
+              review_warnings: combinedWarnings,
+            });
+          }
         }
-        console.info(`[Extraction] Deterministic worker found no usable ${docCategory} fields for doc=${doc.id}; falling back to Gemini.`);
+        console.info(`[Extraction] Deterministic worker found no usable or profile-complete ${docCategory} fields for doc=${doc.id}; checking approved Gemini fallback.`);
       }
     } catch (workerError) {
       console.error(`[Extraction] Intake worker failed for doc=${doc.id}:`, workerError.message);
@@ -603,7 +616,7 @@ router.post('/process', async (req, res) => {
       throw error;
     }
     if (!isGeminiDocumentProcessingApproved()) {
-      const error = new Error('Deterministic extraction found no usable fields. Gemini processing is disabled until the practice explicitly approves third-party document processing and sets GEMINI_DOCUMENT_PROCESSING_APPROVED=true on Render.');
+      const error = new Error('Deterministic extraction could not produce a complete result for this category. Gemini processing is disabled until the practice explicitly approves third-party document processing and sets GEMINI_DOCUMENT_PROCESSING_APPROVED=true on Render.');
       error.status = 503;
       error.code = 'GEMINI_DOCUMENT_PROCESSING_NOT_APPROVED';
       throw error;

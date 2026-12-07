@@ -1,24 +1,8 @@
 -- Apply after extraction_review_sessions.sql.
 BEGIN;
 
-DO $$
-DECLARE
-  status_constraint text;
-BEGIN
-  FOR status_constraint IN
-    SELECT conname
-    FROM pg_constraint
-    WHERE conrelid = 'public.extraction_review_session_items'::regclass
-      AND contype = 'c'
-      AND pg_get_constraintdef(oid) LIKE '%status%'
-  LOOP
-    EXECUTE format(
-      'ALTER TABLE public.extraction_review_session_items DROP CONSTRAINT %I',
-      status_constraint
-    );
-  END LOOP;
-END;
-$$;
+ALTER TABLE public.extraction_review_session_items
+  DROP CONSTRAINT IF EXISTS extraction_review_session_items_status_check;
 
 ALTER TABLE public.extraction_review_session_items
   ADD CONSTRAINT extraction_review_session_items_status_check

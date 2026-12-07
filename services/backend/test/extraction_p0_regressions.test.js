@@ -11,6 +11,7 @@ const clientDeletionRelationshipsSql = fs.readFileSync(path.join(__dirname, '..'
 const runsSql = fs.readFileSync(path.join(__dirname, '..', 'db', 'extraction_runs.sql'), 'utf8');
 const runtimeHardeningSql = fs.readFileSync(path.join(__dirname, '..', 'db', 'extraction_runtime_hardening.sql'), 'utf8');
 const passwordRetrySql = fs.readFileSync(path.join(__dirname, '..', 'db', 'extraction_review_password_retry.sql'), 'utf8');
+const writeLockdownSql = fs.readFileSync(path.join(__dirname, '..', 'db', 'extraction_runtime_hardening.sql'), 'utf8');
 
 test('version hashing explicitly qualifies pgcrypto digest and preserves UTF-8 input', () => {
   for (const sql of [baseSql, repairSql]) {
@@ -118,7 +119,22 @@ test('durable review queue supports password retry and restricts status transiti
   assert.match(passwordRetrySql, /'awaiting_password'/);
   assert.match(passwordRetrySql, /item_row\.status = 'awaiting_password' AND p_status IN \('queued', 'cancelled'\)/);
   assert.match(passwordRetrySql, /TO service_role/);
+  assert.match(passwordRetrySql, /IF p_status IS NULL OR p_status NOT IN/);
   assert.match(routeSource, /'awaiting_password'/);
+});
+
+test('document metadata writes are server-only after the forward migration', () => {
+  assert.match(writeLockdownSql, /REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER\s+ON TABLE public\.documents_metadata FROM PUBLIC, anon, authenticated/);
+  assert.match(writeLockdownSql, /DROP POLICY IF EXISTS documents_insert_own/);
+  assert.match(writeLockdownSql, /DROP POLICY IF EXISTS documents_delete_own/);
+});
+
+test('deterministic and provider outputs receive category completeness checks', () => {
+  assert.match(routeSource, /getExtractionProfileCoverage\(mapped\.extractedData, docCategory\)/);
+  assert.match(routeSource, /REQUIRED_FIELDS_MISSING/);
+  const engineSource = fs.readFileSync(path.join(__dirname, '..', 'lib', 'extractionEngine.js'), 'utf8');
+  assert.match(engineSource, /getExtractionProfileCoverage\(extractedData, docCategory\)/);
+  assert.match(engineSource, /REQUIRED_FIELDS_MISSING/);
 });
 
 test('verification requires an existing extraction result', () => {

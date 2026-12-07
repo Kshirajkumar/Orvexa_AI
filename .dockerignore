@@ -1,0 +1,12 @@
+.git
+.github
+.agents
+**/node_modules
+**/dist
+**/target
+**/.env
+**/.env.*
+!.env.example
+**/coverage
+**/npm-debug.log*
+**/.DS_Store

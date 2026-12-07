@@ -1,12 +1,18 @@
 -- Apply after document_lifecycle.sql, extraction_pipeline_v2.sql,
 -- extraction_versioning.sql, and extraction_runs.sql.
--- Server-only updates prevent browser writes to extraction lifecycle metadata.
+-- Server-only writes prevent browser changes from bypassing the document lifecycle.
 BEGIN;
 
+DROP POLICY IF EXISTS documents_insert_own ON public.documents_metadata;
+DROP POLICY IF EXISTS documents_delete_own ON public.documents_metadata;
+DROP POLICY IF EXISTS "Users can create their own document metadata" ON public.documents_metadata;
+DROP POLICY IF EXISTS "Users can delete their own document metadata" ON public.documents_metadata;
 DROP POLICY IF EXISTS documents_update_own ON public.documents_metadata;
 DROP POLICY IF EXISTS "Users can update their own document metadata" ON public.documents_metadata;
-REVOKE UPDATE ON TABLE public.documents_metadata FROM PUBLIC, anon, authenticated;
-GRANT UPDATE ON TABLE public.documents_metadata TO service_role;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER
+  ON TABLE public.documents_metadata FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER
+  ON TABLE public.documents_metadata TO service_role;
 
 ALTER TABLE public.ai_usage_log
   ADD COLUMN IF NOT EXISTS cost_source text NOT NULL DEFAULT 'unknown';

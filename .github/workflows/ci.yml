@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'codex/itr-filing-hardening']
+    branches: [main, 'codex/itr-filing-hardening', hybrid-ocr]
   pull_request:
     branches: [main]
 
@@ -38,6 +38,29 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - run: tesseract --version
       - run: python -m unittest discover -s tests -v
+
+  backend-container:
+    name: Backend Docker build + boot
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build from monorepo root context
+        run: docker build -f services/backend/Dockerfile -t orvexa-backend-ci .
+      - name: Boot API and verify worker runtime
+        run: |
+          docker run -d --name orvexa-backend-ci -p 5000:5000 -e PORT=5000 -e NODE_ENV=production orvexa-backend-ci
+          trap 'docker logs orvexa-backend-ci; docker rm -f orvexa-backend-ci >/dev/null 2>&1 || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:5000/api/v1/health; then
+              break
+            fi
+            if [ "$attempt" -eq 30 ]; then
+              echo "Backend container did not become healthy."
+              exit 1
+            fi
+            sleep 2
+          done
+          docker exec orvexa-backend-ci python -c "import shutil; assert shutil.which('tesseract'), 'Tesseract is missing'"
 
   desktop:
     name: Desktop build + E2E

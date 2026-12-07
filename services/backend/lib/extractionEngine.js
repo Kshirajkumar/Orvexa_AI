@@ -25,6 +25,7 @@ const { validateExtractedDataQuality } = require('./extractionValidation');
 const { fetchWithRetry } = require('./providerRequest');
 const { downloadDocument } = require('./documentStorage');
 const { mapExtractionFields } = require('./extractionAliases');
+const { getExtractionProfileCoverage } = require('./extractionProfiles');
 
 /**
  * Saves an immutable extraction version envelope via Supabase RPC.
@@ -288,7 +289,15 @@ async function processDocumentExtraction({
     aliasMappings,
   } = parseAndValidateExtractionOutput(rawText, docCategory, fieldAliases);
 
-  const validationWarnings = validateExtractedDataQuality(extractedData, docCategory);
+  const coverage = getExtractionProfileCoverage(extractedData, docCategory);
+  const validationWarnings = [
+    ...validateExtractedDataQuality(extractedData, docCategory),
+    ...(coverage.complete ? [] : [{
+      code: 'REQUIRED_FIELDS_MISSING',
+      message: `The ${docCategory} extraction profile is incomplete. Missing one field from each group: ${coverage.missingGroups.map(group => group.join(' or ')).join('; ')}.`,
+      status: 'review',
+    }]),
+  ];
 
   const versionResult = await saveExtractionVersion({
     userId,
