@@ -7,7 +7,7 @@ The desktop client is a React 18 and TypeScript application built with Vite and 
 - Node.js 18 or newer and npm
 - Rust stable and the platform build tools when building the native Tauri app
 - Backend credentials and Supabase migrations for cloud-backed workflows
-- Windows Credential Manager for the optional local OpenRouter-key mode
+- Windows Credential Manager for the optional local OpenRouter key
 
 ## Development
 
@@ -46,4 +46,4 @@ npm run tauri build # Build a native installer
 - `src/lib/`: API client, local OpenRouter integration, formatting, and domain helpers
 - `src-tauri/`: Tauri configuration and native Rust integration
 
-GST invoice approval is a cloud workflow: duplicate checks and versioned JSON exports are handled by the backend and require the invoice-review database migrations described in the repository [README](../../README.md#database-setup--migrations). In the optional Windows OpenRouter-key mode, extraction images are sent directly from the desktop to OpenRouter. The current app does not submit tax filings to government portals.
+GST invoice approval is a cloud workflow: duplicate checks and versioned JSON exports are handled by the backend and require the invoice-review database migrations described in the repository [README](../../README.md#database-setup--migrations). The backend deterministic extraction runs first. If AI fallback is required and a local OpenRouter key is saved, the desktop retrieves the private original through the authenticated API and sends it directly to OpenRouter with the selected model; otherwise, the backend uses Gemini only when practice approval is enabled. The local key never reaches Orvexa's backend, but document contents are sent to the chosen provider, so review its processing terms before using real client files. The current app does not submit tax filings to government portals.

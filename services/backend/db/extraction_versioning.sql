@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS public.extraction_versions (
   document_id uuid NOT NULL REFERENCES public.documents_metadata(id) ON DELETE CASCADE,
   client_id uuid NOT NULL REFERENCES public.clients(id) ON DELETE CASCADE,
   version_number integer NOT NULL CHECK (version_number > 0),
-  version_kind text NOT NULL CHECK (version_kind IN ('ai', 'ai_rerun', 'edit', 'restore')),
+  version_kind text NOT NULL CHECK (version_kind IN ('ai', 'ai_rerun', 'deterministic', 'edit', 'restore')),
   data jsonb NOT NULL,
   provider_score numeric(5,4),
   computed_score numeric(5,4),

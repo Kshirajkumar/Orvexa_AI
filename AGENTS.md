@@ -54,7 +54,7 @@ For UI changes, validate with `npm run build` and a local `npm run dev` session.
 
 ## Security and Configuration
 
-Keep backend secrets in `services/backend/.env` and never commit them. Use `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, and server-side Gemini/WhatsApp credentials only on the server. The optional OpenRouter key is stored in Windows Credential Manager for separate chat and notice features only; document-extraction files must stay in private Supabase Storage and pass through the backend pipeline. Never expose server keys or public document URLs to the desktop.
+Keep backend secrets in `services/backend/.env` and never commit them. Use `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, and server-side Gemini/WhatsApp credentials only on the server. A user's optional OpenRouter key is stored in Windows Credential Manager and used automatically on that desktop. Extraction still starts with the backend's isolated deterministic pipeline; if AI fallback is needed, the desktop retrieves the source through the authenticated private-storage API and sends it directly to OpenRouter. Never send the local key to Orvexa's backend, expose server keys, or expose public document URLs.
 
 ## Commits and Pull Requests
 

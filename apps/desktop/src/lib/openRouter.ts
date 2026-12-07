@@ -1,7 +1,6 @@
 import { getOpenRouterApiKey } from './secureCredentials';
 
 const OPENROUTER_API = 'https://openrouter.ai/api/v1';
-const USE_LOCAL_KEY_SETTING = 'taxflow_use_local_openrouter_key';
 const MODEL_SETTING = 'taxflow_openrouter_model';
 const FALLBACK_ENABLED_SETTING = 'taxflow_openrouter_fallback_enabled';
 const FALLBACK_ATTEMPTS_SETTING = 'taxflow_openrouter_fallback_attempts';
@@ -72,22 +71,6 @@ type OpenRouterMessage = {
   role: 'system' | 'user' | 'assistant';
   content: string | MessagePart[];
 };
-
-export function isUsingLocalOpenRouterKey(): boolean {
-  try {
-    return localStorage.getItem(USE_LOCAL_KEY_SETTING) === 'true';
-  } catch {
-    throw new Error('Could not read the AI provider setting. No AI request was sent.');
-  }
-}
-
-export function setUsingLocalOpenRouterKey(enabled: boolean): void {
-  try {
-    localStorage.setItem(USE_LOCAL_KEY_SETTING, String(enabled));
-  } catch {
-    throw new Error('Could not save the AI provider setting. Check the app storage permissions.');
-  }
-}
 
 export function getSelectedOpenRouterModel(): string {
   try {
@@ -392,4 +375,171 @@ export async function generateOpenRouterNoticeResponse(payload: {
       content: `Draft a response to this notice${payload.section ? ` under ${payload.section}` : ''}:\n\n${payload.noticeText}`,
     },
   ], false, onFallback);
+}
+
+export interface OpenRouterExtractionResult {
+  rawText: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  durationMs: number;
+  providerRequestId: string | null;
+}
+
+function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => typeof reader.result === 'string'
+      ? resolve(reader.result)
+      : reject(new Error('Could not read the selected document for OpenRouter.'));
+    reader.onerror = () => reject(new Error('Could not read the selected document for OpenRouter.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function extractionResponseText(payload: {
+  output_text?: unknown;
+  output?: Array<{ content?: Array<{ type?: string; text?: unknown }> }>;
+}): string {
+  if (typeof payload.output_text === 'string') return payload.output_text.trim();
+  return (payload.output || [])
+    .flatMap(item => item.content || [])
+    .filter(part => part.type === 'output_text' || part.type === 'text')
+    .map(part => typeof part.text === 'string' ? part.text : '')
+    .join('')
+    .trim();
+}
+
+function openRouterExtractionError(status: number): string {
+  if (status === 401) return 'OpenRouter rejected the saved key. Check or replace it in Settings.';
+  if (status === 402) return 'OpenRouter could not process this request. Check the balance and model availability for your account.';
+  if (status === 403) return 'OpenRouter denied this request. Check the key permissions and selected model.';
+  if (status === 404) return 'The selected OpenRouter model is unavailable for document extraction.';
+  if (status === 413) return 'The document or prompt is too large for the selected OpenRouter model.';
+  if (status === 429) return 'OpenRouter rate limit reached. Wait a moment, then retry extraction.';
+  if (status >= 500) return 'OpenRouter is temporarily unavailable. The extraction was not saved; try again later.';
+  return `OpenRouter rejected this extraction request (HTTP ${status}). Check model and file support.`;
+}
+
+export async function extractDocumentWithOpenRouter({
+  apiKey,
+  model,
+  file,
+  fileName,
+  systemPrompt,
+  userPrompt,
+  signal,
+}: {
+  apiKey: string;
+  model: string;
+  file: Blob;
+  fileName: string;
+  systemPrompt: string;
+  userPrompt: string;
+  signal?: AbortSignal;
+}): Promise<OpenRouterExtractionResult> {
+  if (!model || !FREE_VISION_MODELS.some(candidate => candidate.id === model)) {
+    throw new Error('Choose a supported OpenRouter model in Settings before extracting with your local key.');
+  }
+  if (!file.size || file.size > 20 * 1024 * 1024) {
+    throw new Error('The local OpenRouter extraction file must be between 1 byte and 20 MiB.');
+  }
+  if (signal?.aborted) throw new DOMException('The extraction was canceled.', 'AbortError');
+
+  const mimeType = file.type || 'application/octet-stream';
+  let documentPart: Record<string, unknown>;
+  if (mimeType === 'application/pdf'
+    || mimeType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    || mimeType === 'application/vnd.ms-excel') {
+    documentPart = { type: 'input_file', filename: fileName, file_data: await readBlobAsDataUrl(file) };
+  } else if (mimeType.startsWith('image/')) {
+    documentPart = { type: 'input_image', image_url: await readBlobAsDataUrl(file), detail: 'high' };
+  } else if (mimeType === 'application/json' || mimeType === 'text/csv') {
+    const text = await file.text();
+    documentPart = {
+      type: 'input_text',
+      text: `Original file: ${fileName}\n\n${text}`,
+    };
+  } else {
+    throw new Error(`Local OpenRouter extraction does not support ${mimeType}.`);
+  }
+
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
+  const timeout = globalThis.setTimeout(() => controller.abort(), 120_000);
+  const startedAt = Date.now();
+  try {
+    let response: Response;
+    try {
+      response = await fetch(`${OPENROUTER_API}/responses`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+          'X-Title': 'Orvexa',
+        },
+        signal: controller.signal,
+        body: JSON.stringify({
+          model,
+          instructions: systemPrompt,
+          input: [{
+            role: 'user',
+            content: [
+              { type: 'input_text', text: userPrompt },
+              documentPart,
+            ],
+          }],
+          max_output_tokens: 8192,
+          temperature: 0,
+          store: false,
+          text: { format: { type: 'json_object' } },
+          ...(mimeType === 'application/pdf'
+            ? { plugins: [{ id: 'file-parser', pdf: { engine: 'cloudflare-ai' } }] }
+            : {}),
+        }),
+      });
+    } catch {
+      if (signal?.aborted) throw new DOMException('The extraction was canceled.', 'AbortError');
+      if (controller.signal.aborted) throw new Error('OpenRouter extraction timed out. The original file is safe; retry when ready.');
+      throw new Error('Could not reach OpenRouter. Check the internet connection and retry extraction.');
+    }
+
+    if (!response.ok) throw new Error(openRouterExtractionError(response.status));
+    let payload: {
+      id?: unknown;
+      status?: unknown;
+      error?: unknown;
+      output_text?: unknown;
+      output?: Array<{ content?: Array<{ type?: string; text?: unknown }> }>;
+      usage?: { input_tokens?: unknown; output_tokens?: unknown };
+    };
+    try {
+      payload = await response.json() as typeof payload;
+    } catch {
+      if (signal?.aborted) throw new DOMException('The extraction was canceled.', 'AbortError');
+      if (controller.signal.aborted) {
+        throw new Error('OpenRouter extraction timed out while receiving the result. The original file is safe; retry when ready.');
+      }
+      throw new Error('OpenRouter returned an invalid extraction response. The result was not saved.');
+    }
+    if (payload.error || payload.status === 'failed' || payload.status === 'incomplete') {
+      throw new Error('OpenRouter could not complete extraction for this document. The extraction was not saved.');
+    }
+    const rawText = extractionResponseText(payload);
+    if (!rawText || rawText.length > 200_000) {
+      throw new Error('OpenRouter returned empty or oversized extraction data. The extraction was not saved.');
+    }
+    return {
+      rawText,
+      model,
+      inputTokens: typeof payload.usage?.input_tokens === 'number' ? payload.usage.input_tokens : 0,
+      outputTokens: typeof payload.usage?.output_tokens === 'number' ? payload.usage.output_tokens : 0,
+      durationMs: Date.now() - startedAt,
+      providerRequestId: typeof payload.id === 'string' ? payload.id : null,
+    };
+  } finally {
+    globalThis.clearTimeout(timeout);
+    signal?.removeEventListener('abort', onExternalAbort);
+  }
 }

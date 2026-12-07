@@ -17,10 +17,8 @@ import {
   fetchOpenRouterModels,
   getOpenRouterFallbackSettings,
   getSelectedOpenRouterModel,
-  isUsingLocalOpenRouterKey,
   setOpenRouterFallbackSettings,
   setSelectedOpenRouterModel,
-  setUsingLocalOpenRouterKey,
   type OpenRouterFallbackSettings,
   type OpenRouterModel,
 } from '../lib/openRouter';
@@ -486,7 +484,6 @@ export function ClientsPage() {
 function OpenRouterSettings() {
   const [desktopApp] = React.useState(isDesktopApp());
   const [keySaved, setKeySaved] = React.useState(false);
-  const [useLocalKey, setUseLocalKey] = React.useState(false);
   const [apiKey, setApiKey] = React.useState('');
   const [editingKey, setEditingKey] = React.useState(false);
   const [models, setModels] = React.useState<OpenRouterModel[]>([]);
@@ -501,12 +498,10 @@ function OpenRouterSettings() {
     let active = true;
     if (!desktopApp) {
       setLoadingModels(false);
-      setUseLocalKey(false);
       return () => { active = false; };
     }
 
     try {
-      setUseLocalKey(isUsingLocalOpenRouterKey());
       setFallbackSettings(getOpenRouterFallbackSettings());
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : 'Could not read the AI provider setting.');
@@ -516,11 +511,6 @@ function OpenRouterSettings() {
       .then(saved => {
         if (!active) return;
         setKeySaved(saved);
-        if (!saved && isUsingLocalOpenRouterKey()) {
-          setUsingLocalOpenRouterKey(false);
-          setUseLocalKey(false);
-          setError('The saved OpenRouter key is unavailable. The app has switched back to the Orvexa service.');
-        }
       })
       .catch(loadError => {
         if (active) setError(loadError instanceof Error ? loadError.message : 'Could not check secure key storage.');
@@ -572,7 +562,7 @@ function OpenRouterSettings() {
       setApiKey('');
       setKeySaved(true);
       setEditingKey(false);
-      setNotice('OpenRouter key saved in Windows Credential Manager. OpenRouter will validate it when you make your first AI request.');
+      setNotice('OpenRouter key saved in Windows Credential Manager. This desktop will use it automatically for AI requests.');
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : 'Could not save the OpenRouter key securely.');
     } finally {
@@ -585,32 +575,15 @@ function OpenRouterSettings() {
     setError('');
     setNotice('');
     try {
-      setUsingLocalOpenRouterKey(false);
-      setUseLocalKey(false);
       await deleteOpenRouterApiKey();
       setKeySaved(false);
       setApiKey('');
       setEditingKey(false);
-      setNotice('OpenRouter key removed from Windows Credential Manager.');
+      setNotice('OpenRouter key removed from Windows Credential Manager. AI requests will use the configured backend provider.');
     } catch (deleteError) {
       setError(deleteError instanceof Error ? deleteError.message : 'Could not remove the OpenRouter key.');
     } finally {
       setSaving(false);
-    }
-  }
-
-  function toggleLocalKey() {
-    const next = !useLocalKey;
-    setError('');
-    setNotice('');
-    try {
-      setUsingLocalOpenRouterKey(next);
-      setUseLocalKey(next);
-      setNotice(next
-        ? 'Notice responses will use your saved OpenRouter key. Document extraction always uses the secure backend pipeline.'
-        : 'Notice responses will use the Orvexa service. Chat still uses a saved device key automatically.');
-    } catch (settingError) {
-      setError(settingError instanceof Error ? settingError.message : 'Could not update the AI provider setting.');
     }
   }
 
@@ -639,15 +612,15 @@ function OpenRouterSettings() {
   return (
     <section className="card ai-provider-card" aria-labelledby="ai-provider-title">
       <div className="card-h">
-        <div><h2 id="ai-provider-title">AI provider</h2><p>Choose how this app sends AI requests.</p></div>
+        <div><h2 id="ai-provider-title">AI provider</h2><p>Provider selection is automatic based on whether this desktop has a saved key.</p></div>
         <span className="chip cyan"><Icon name="spark" size={12} />OpenRouter</span>
       </div>
       <div className="card-b">
         <div className="fields-grid-2">
           <div className="ai-setting-field">
-            <label htmlFor="ai-provider">Provider</label>
-            <select id="ai-provider" className="sel" value="openrouter" disabled>
-              <option value="openrouter">OpenRouter</option>
+            <label htmlFor="ai-provider">Provider priority</label>
+            <select id="ai-provider" className="sel" value="automatic" disabled>
+              <option value="automatic">Automatic</option>
             </select>
           </div>
           <div className="ai-setting-field">
@@ -663,14 +636,14 @@ function OpenRouterSettings() {
               {!loadingModels && !models.length && <option value="">No eligible models available</option>}
               {models.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
             </select>
-            <small>This is the first model tried for local chat and notice requests. Temporary failures may try other models.</small>
+            <small>Used for local-key AI requests, including extraction. Extraction uses this model only; chat and notice requests may use configured model fallbacks.</small>
           </div>
         </div>
 
         <div className="setrow ai-fallback-row">
           <div className="tx">
             <b>Automatically try fallback models</b>
-            <small>On temporary failures, try distinct models after your selected model. The first request counts toward the limit, and each attempt uses a separate OpenRouter request.</small>
+            <small>For chat and notice requests only, try distinct models after your selected model on temporary failures. Extraction always uses only the selected model.</small>
           </div>
           <div className="ai-fallback-controls">
             <select
@@ -726,7 +699,7 @@ function OpenRouterSettings() {
               aria-describedby="openrouter-key-help openrouter-settings-error"
             />
             <small id="openrouter-key-help">
-              {keySaved ? 'A key is saved on this Windows device. Click the field to enter a replacement; the saved key is never displayed or sent to the Orvexa backend.' : 'Enter your own OpenRouter API key. It is saved only in Windows Credential Manager.'}
+              {keySaved ? 'A key is saved on this Windows device. Click the field to enter a replacement; the key is never displayed or sent to the Orvexa backend.' : 'Enter your own OpenRouter API key. It is saved only in Windows Credential Manager.'}
             </small>
           </div>
           <div className="ai-key-actions">
@@ -739,23 +712,7 @@ function OpenRouterSettings() {
 
         <div className="ai-provider-warning" role="note">
           <Icon name="info" size={15} />
-          <p>Your key stays on this device. Chat uses it automatically when saved; the switch below controls notice responses. Requests sent through local-key chat or notice features go directly to OpenRouter. Document extraction never sends files from this device to OpenRouter: it always uses the backend hybrid pipeline and the original in private cloud storage.</p>
-        </div>
-
-        <div className="setrow ai-local-key-row">
-          <div className="tx">
-            <b>Use my local OpenRouter key</b>
-            <small>Chat uses a saved device key automatically. This switch controls notice responses; file extraction always uses the secure backend pipeline.</small>
-          </div>
-          <button
-            className={'tg' + (useLocalKey ? ' on' : '')}
-            type="button"
-            role="switch"
-            aria-label="Use my local OpenRouter key"
-            aria-checked={useLocalKey}
-            onClick={toggleLocalKey}
-            disabled={!desktopApp || !keySaved || !selectedModel || saving}
-          />
+          <p>A saved key is used automatically for AI requests from this desktop. Extraction still runs the backend's deterministic and security checks first; only when AI fallback is required does the desktop retrieve the original through the authenticated API and send it directly to OpenRouter with the selected model. The key is never sent to Orvexa's backend. Without a saved key, extraction uses the practice-approved Gemini configuration on the backend. OpenRouter and its file-processing services may process document contents.</p>
         </div>
 
         {error && <div id="openrouter-settings-error" className="ai-provider-message error" role="alert">{error}</div>}

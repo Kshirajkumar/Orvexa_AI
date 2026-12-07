@@ -93,8 +93,10 @@ You can upload from **Client Folders** (`Files` page) or **Invoice Extraction** 
 3. Click **Start Extraction**.
 
 **How Extraction Works Behind the Scenes:**
-- **Backend Gemini Mode (Default):** `POST /api/v1/extraction/process` downloads the file from private Supabase Storage, converts it to base64, sends it to Gemini with `ORVEXA_EXTRACTION_SYSTEM_PROMPT` + category schema prompt, validates the JSON against `packages/extraction-contracts/contracts.json`, logs token usage & cost to `ai_usage_log` and `extraction_runs`, and saves **Extraction Version 1**.
-- **Document extraction provider:** Document files are processed only by the backend hybrid pipeline. The desktop stores the original in private cloud storage, then the backend runs intake/security and deterministic extraction before using the configured backend provider when needed. A local OpenRouter key is never used for document extraction.
+- **Provider order:** `POST /api/v1/extraction/process` claims the stored file, runs intake/security checks and deterministic extraction first, and saves a complete deterministic result without calling an AI provider.
+- **When AI fallback is needed:** If this desktop has a saved OpenRouter key, the backend returns a short-lived extraction task; the desktop fetches the source through the authenticated private-file API, sends it directly to OpenRouter with the selected model and detailed category prompt, then posts only the model output to the backend for schema validation, versioning, and review. Extraction does not try alternate OpenRouter models.
+- **Without a local key:** The backend uses the practice's Gemini configuration only when `GEMINI_DOCUMENT_PROCESSING_APPROVED=true`; otherwise it saves partial deterministic fields for human review or reports that provider processing is unavailable.
+- **Privacy and usage:** The key stays in Windows Credential Manager and is never sent to Orvexa's backend. In local-key mode, the original document is shared with OpenRouter only when the deterministic completeness profile requires AI. Review provider terms before using real client files. Local OpenRouter token/cost data is reported as client-reported with unknown monetary cost.
 - **Duplicate Protection:** If you try to extract the exact same file (matching `file_sha256` for the same client) that is already `Extracted` or `Verified`, the backend blocks the duplicate paid AI call with HTTP `409` (`DUPLICATE_DOCUMENT`).
 
 ---

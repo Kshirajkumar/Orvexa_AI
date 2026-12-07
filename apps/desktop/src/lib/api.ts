@@ -2,25 +2,22 @@
 // All API calls require Authorization header when user is authenticated.
 import {
   generateOpenRouterNoticeResponse,
+  extractDocumentWithOpenRouter,
+  getSelectedOpenRouterModel,
   type OpenRouterFallbackCallback,
-  isUsingLocalOpenRouterKey,
   sendOpenRouterChat,
 } from './openRouter';
-import { hasOpenRouterApiKey } from './secureCredentials';
+import { getOpenRouterApiKey, hasOpenRouterApiKey, isDesktopApp } from './secureCredentials';
 
 // ─── AI Provider Resolution ──────────────────────────────────────────────────
-// Single source of truth: always prefer a saved Credential-Manager key over
-// the localStorage toggle. Falls through to the backend when neither is set.
-// Call this async function at every AI call site instead of the sync
-// isUsingLocalOpenRouterKey() check so the Credential Manager is consulted.
+// A saved device key is the provider choice for all AI requests.
 export async function resolveAiProvider(): Promise<'local' | 'backend'> {
-  if (!isUsingLocalOpenRouterKey()) return 'backend';
+  if (!isDesktopApp()) return 'backend';
   try {
-    if (await hasOpenRouterApiKey()) return 'local';
+    return await hasOpenRouterApiKey() ? 'local' : 'backend';
   } catch {
-    // Credential Manager unavailable (e.g. web browser preview) — fall through.
+    throw new Error('Could not check secure OpenRouter key storage. No AI request was sent.');
   }
-  return 'backend';
 }
 
 // The desktop app always uses the deployed backend. Keep this fixed so local
@@ -125,7 +122,12 @@ class ApiRequestTimeoutError extends Error {
 }
 
 export class ExtractionRequestError extends Error {
-  constructor(message: string, readonly status: number, readonly code?: string) {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: string,
+    readonly data?: Record<string, unknown>,
+  ) {
     super(message);
     this.name = 'ExtractionRequestError';
   }
@@ -1296,13 +1298,24 @@ async function runBackendDocumentExtraction(
   signal?: AbortSignal,
   assessmentYear?: string,
   pdfPassword?: string,
+  localOpenRouterModel?: string,
+  preferLocalOpenRouter = false,
 ) {
   let res: Response;
   try {
     res = await fetch(`${API_BASE_URL}/extraction/process`, {
       method: 'POST',
       headers: authHeaders(),
-      body: JSON.stringify({ documentId, category, assessmentYear, pdfPassword }),
+      body: JSON.stringify({
+        documentId,
+        category,
+        assessmentYear,
+        pdfPassword,
+        ...(preferLocalOpenRouter ? {
+          preferLocalOpenRouter: true,
+          ...(localOpenRouterModel ? { localOpenRouterModel } : {}),
+        } : {}),
+      }),
       signal,
     });
   } catch (error) {
@@ -1317,6 +1330,7 @@ async function runBackendDocumentExtraction(
       json.message || `AI extraction failed (HTTP ${res.status}).`,
       res.status,
       typeof json.code === 'string' ? json.code : undefined,
+      json.data && typeof json.data === 'object' && !Array.isArray(json.data) ? json.data : undefined,
     );
   }
 
@@ -1330,7 +1344,92 @@ export async function processDocumentExtraction(
   assessmentYear?: string,
   pdfPassword?: string,
 ) {
-  return runBackendDocumentExtraction(documentId, category, signal, assessmentYear, pdfPassword);
+  let localModel: string | undefined;
+  let localApiKey: string | undefined;
+  if (await resolveAiProvider() === 'local') {
+    localApiKey = await getOpenRouterApiKey();
+    localModel = getSelectedOpenRouterModel() || undefined;
+  }
+
+  if (!localApiKey) {
+    return runBackendDocumentExtraction(documentId, category, signal, assessmentYear, pdfPassword);
+  }
+
+  let challenge: Record<string, unknown>;
+  try {
+    return await runBackendDocumentExtraction(
+      documentId,
+      category,
+      signal,
+      assessmentYear,
+      pdfPassword,
+      localModel,
+      true,
+    );
+  } catch (error) {
+    if (!(error instanceof ExtractionRequestError) || error.code !== 'LOCAL_OPENROUTER_REQUIRED') throw error;
+    challenge = error.data || {};
+  }
+
+  const systemPrompt = challenge.systemPrompt;
+  const userPrompt = challenge.userPrompt;
+  const fileName = challenge.fileName;
+  const runId = challenge.extractionRunId;
+  if (typeof systemPrompt !== 'string'
+    || typeof userPrompt !== 'string'
+    || typeof fileName !== 'string'
+    || typeof runId !== 'string'
+    || !localModel) {
+    throw new Error('The backend returned an incomplete local extraction request. Retry extraction.');
+  }
+
+  try {
+    const file = await fetchDocumentPreview(documentId, signal);
+    const providerResult = await extractDocumentWithOpenRouter({
+      apiKey: localApiKey,
+      model: localModel,
+      file,
+      fileName,
+      systemPrompt,
+      userPrompt,
+      signal,
+    });
+    const response = await fetch(`${API_BASE_URL}/extraction/local-provider-result`, {
+      method: 'POST',
+      headers: authHeaders(),
+      signal,
+      body: JSON.stringify({
+        documentId,
+        category,
+        extractionRunId: runId,
+        ...providerResult,
+      }),
+    });
+    let result: any;
+    try { result = await response.json(); } catch {
+      throw new Error(`The extraction service returned an invalid response (HTTP ${response.status}).`);
+    }
+    if (!response.ok || !result.success) {
+      throw new ExtractionRequestError(
+        result.message || `OpenRouter extraction could not be saved (HTTP ${response.status}).`,
+        response.status,
+        typeof result.code === 'string' ? result.code : undefined,
+        result.data && typeof result.data === 'object' && !Array.isArray(result.data) ? result.data : undefined,
+      );
+    }
+    return result;
+  } catch (error) {
+    try {
+      await fetch(`${API_BASE_URL}/extraction/local-provider-runs/${encodeURIComponent(runId)}/fail`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ status: signal?.aborted ? 'cancelled' : 'failed' }),
+      });
+    } catch (statusError) {
+      console.warn('Could not record the failed local OpenRouter extraction attempt.', statusError);
+    }
+    throw error;
+  }
 }
 
 export interface ExtractionReviewQueueItem {

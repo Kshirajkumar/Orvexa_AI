@@ -4,8 +4,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const routeSource = fs.readFileSync(path.join(__dirname, '..', 'routes', 'extraction.js'), 'utf8');
+const desktopApiSource = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'apps', 'desktop', 'src', 'lib', 'api.ts'), 'utf8');
+const openRouterSource = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'apps', 'desktop', 'src', 'lib', 'openRouter.ts'), 'utf8');
 const storageSource = fs.readFileSync(path.join(__dirname, '..', 'lib', 'documentStorage.js'), 'utf8');
 const baseSql = fs.readFileSync(path.join(__dirname, '..', 'db', 'extraction_versioning.sql'), 'utf8');
+const deterministicVersionSql = fs.readFileSync(path.join(__dirname, '..', 'db', 'extraction_version_kind_deterministic.sql'), 'utf8');
 const repairSql = fs.readFileSync(path.join(__dirname, '..', 'db', 'extraction_versioning_digest_fix.sql'), 'utf8');
 const clientDeletionRelationshipsSql = fs.readFileSync(path.join(__dirname, '..', 'db', 'client_deletion_relationships.sql'), 'utf8');
 const runsSql = fs.readFileSync(path.join(__dirname, '..', 'db', 'extraction_runs.sql'), 'utf8');
@@ -44,7 +47,40 @@ test('successful extraction saves versions through the server-owned worker and p
   assert.match(routeSource, /const docCategory = category \|\| doc\.category \|\| 'General'/);
   assert.match(routeSource, /versionKind: 'deterministic'/);
   assert.match(routeSource, /processDocumentExtraction/);
-  assert.doesNotMatch(routeSource, /openrouter_local|usage_source: 'client_reported'/);
+  assert.match(routeSource, /openrouter_local/);
+});
+
+test('local OpenRouter is selected only when a desktop key exists and never sent to the backend', () => {
+  assert.match(desktopApiSource, /resolveAiProvider\(\): Promise<'local' \| 'backend'>/);
+  assert.match(desktopApiSource, /return await hasOpenRouterApiKey\(\) \? 'local' : 'backend'/);
+  assert.match(desktopApiSource, /getSelectedOpenRouterModel\(\) \|\| undefined/);
+  assert.match(desktopApiSource, /if \(!localApiKey\) \{\s*return runBackendDocumentExtraction/);
+  assert.match(desktopApiSource, /preferLocalOpenRouter: true/);
+  assert.match(routeSource, /if \(!isGeminiDocumentProcessingApproved\(\)\)/);
+  assert.match(routeSource, /const geminiConfig = await getGeminiConfig\(req\.user\.id\)/);
+  assert.match(desktopApiSource, /extractDocumentWithOpenRouter\(\{[\s\S]{0,180}apiKey: localApiKey/);
+  assert.match(desktopApiSource, /JSON\.stringify\(\{\s*documentId,\s*category,\s*extractionRunId:\s*runId,\s*\.\.\.providerResult/s);
+  assert.doesNotMatch(desktopApiSource, /JSON\.stringify\(\{[^}]*localApiKey/s);
+  assert.match(openRouterSource, /Authorization: `Bearer \$\{apiKey\}`/);
+  assert.match(openRouterSource, /store: false/);
+});
+
+test('local provider result is owner-bound, schema-validated, and usage cost remains unknown', () => {
+  assert.match(routeSource, /router\.post\('\/local-provider-result'/);
+  assert.match(routeSource, /getOwnedClientIds\(req\.user\.id\)/);
+  assert.match(routeSource, /parseAndValidateExtractionOutput\(rawText, category, fieldAliases\)/);
+  assert.match(routeSource, /run\.provider !== 'openrouter_local'/);
+  assert.match(routeSource, /costSource: 'unknown'/);
+  assert.match(routeSource, /usage_source: 'client_reported'/);
+  assert.match(routeSource, /pipeline_state: 'FAILED_RETRYABLE'/);
+  assert.match(routeSource, /'awaiting_local_provider', 'extraction_failed'/);
+  assert.match(routeSource, /LOCAL_OPENROUTER_MODEL_REQUIRED/);
+});
+
+test('deterministic extraction version kind is permitted on fresh and upgraded databases', () => {
+  assert.match(baseSql, /version_kind text NOT NULL CHECK \(version_kind IN \('ai', 'ai_rerun', 'deterministic', 'edit', 'restore'\)\)/);
+  assert.match(deterministicVersionSql, /DROP CONSTRAINT IF EXISTS extraction_versions_version_kind_check/);
+  assert.match(deterministicVersionSql, /'ai', 'ai_rerun', 'deterministic', 'edit', 'restore'/);
 });
 
 test('extraction history and restore stay separate from physical file versions', () => {
@@ -61,7 +97,7 @@ test('provider attempts have durable run metadata and usage provenance', () => {
   assert.match(routeSource, /startExtractionRun/);
   assert.match(routeSource, /finishExtractionRun/);
   assert.match(routeSource, /usage_source: 'provider_response'/);
-  assert.doesNotMatch(routeSource, /usage_source: 'client_reported'/);
+  assert.match(routeSource, /usage_source: 'client_reported'/);
   assert.match(runsSql, /CREATE TABLE IF NOT EXISTS public\.extraction_runs/);
   assert.match(runsSql, /ALTER TABLE public\.ai_usage_log/);
   assert.match(repairSql, /NULLIF\(p_data->>'extraction_run_id', ''\)::uuid/);
@@ -84,8 +120,9 @@ test('Gemini extraction delegates timeout cleanup to the shared provider helper'
 });
 
 test('unsupported MIME types are rejected before a durable extraction run starts', () => {
-  const mimeCheck = routeSource.indexOf('ALLOWED_EXTRACTION_MIMES');
-  const runStart = routeSource.indexOf('extractionRunId = await startExtractionRun');
+  const processRoute = routeSource.indexOf("router.post('/process'");
+  const mimeCheck = routeSource.indexOf('ALLOWED_EXTRACTION_MIMES', processRoute);
+  const runStart = routeSource.indexOf('extractionRunId = await startExtractionRun', processRoute);
   assert.ok(mimeCheck >= 0 && mimeCheck < runStart);
 });
 

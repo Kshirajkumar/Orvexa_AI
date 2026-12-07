@@ -2,14 +2,12 @@
  * TaxFlow.AI — AI Extraction Routes
  *
  * This module handles:
- *  1. Sending a document from private Supabase Storage to Gemini AI for OCR + data extraction
+ *  1. Running isolated deterministic extraction, then the selected approved AI fallback
  *  2. Saving extracted structured fields to Supabase
  *  3. Logging every AI API call to the ai_usage_log table (for analytics & billing)
  *
- * Gemini Integration:
- *  - Model: gemini-1.5-flash (fastest, cost-effective for OCR tasks)
- *  - The physical file is read from private Supabase Storage and sent as base64 to Gemini
- *  - Gemini returns structured JSON fields which are saved to Supabase metadata
+ * Backend Gemini fallback reads from private Supabase Storage. If the desktop has
+ * a local OpenRouter key, only provider output is returned to the backend for validation.
  */
 
 const express = require('express');
@@ -22,6 +20,7 @@ const {
   EXTRACTION_CONTRACT_VERSION,
   validateExtractionData,
   SUPPORTED_EXTRACTION_CATEGORIES,
+  getCategoryUserPrompt,
 } = require('../lib/extractionSchema');
 const { getOwnedClientIds } = require('../lib/ownership');
 const { isItrCategory, assertSupportedAssessmentYear } = require('../lib/filingWorkflow');
@@ -33,6 +32,7 @@ const { getConfiguredGeminiUsageCost, startExtractionRun, finishExtractionRun } 
 const { isGeminiDocumentProcessingApproved } = require('../lib/extractionPolicy');
 const { validateExtractedDataQuality } = require('../lib/extractionValidation');
 const { getExtractionProfileCoverage } = require('../lib/extractionProfiles');
+const { ORVEXA_EXTRACTION_SYSTEM_PROMPT } = require('../lib/systemPrompt');
 const { fetchWithRetry } = require('../lib/providerRequest');
 const { getWorkerDisposition, hasUsableExtractionData } = require('../lib/hybridExtraction');
 const {
@@ -48,11 +48,67 @@ const {
   saveExtractionVersion,
   processDocumentExtraction,
   GeminiProviderAdapter,
+  parseAndValidateExtractionOutput,
 } = require('../lib/extractionEngine');
 const {
   canonicalResultToExtractionPayload,
   runPythonExtractionWorker,
 } = require('../lib/pythonExtractionBridge');
+
+async function createLocalOpenRouterChallenge({ req, res, document, category, model, fieldAliases }) {
+  if (typeof model !== 'string' || !model.trim() || model.length > 200) {
+    const error = new Error('Choose an OpenRouter model in Settings before AI fallback is required.');
+    error.status = 409;
+    error.code = 'LOCAL_OPENROUTER_MODEL_REQUIRED';
+    throw error;
+  }
+  const extractionRunId = await startExtractionRun({
+    userId: req.user.id,
+    document,
+    provider: 'openrouter_local',
+    model,
+    schemaVersion: `${category.toLowerCase()}-v${EXTRACTION_CONTRACT_VERSION}`,
+    usageSource: 'client_reported',
+  });
+  if (!extractionRunId) {
+    const error = new Error('Could not start a durable local OpenRouter extraction run.');
+    error.status = 503;
+    throw error;
+  }
+
+  const { error: stateError } = await supabase.from('documents_metadata')
+    .update({
+      extraction_status: 'awaiting_local_provider',
+      pipeline_state: 'EXTRACTING',
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', document.id)
+    .eq('client_id', document.client_id);
+  if (stateError) {
+    await finishExtractionRun(extractionRunId, {
+      status: 'failed',
+      errorCode: 'LOCAL_PROVIDER_HANDOFF_FAILED',
+      errorMessage: 'The local extraction task could not be prepared.',
+    });
+    throw stateError;
+  }
+
+  return res.status(409).json({
+    success: false,
+    code: 'LOCAL_OPENROUTER_REQUIRED',
+    message: 'The deterministic result needs AI extraction. Continue with the selected OpenRouter model on this device.',
+    data: {
+      extractionRunId,
+      fileName: document.file_name,
+      systemPrompt: ORVEXA_EXTRACTION_SYSTEM_PROMPT,
+      userPrompt: getCategoryUserPrompt(category, {
+        assessmentYear: document.assessment_year,
+        clientName: document.client_name,
+        fieldAliases,
+      }),
+    },
+  });
+}
 
 router.get('/aliases', async (req, res) => {
   const category = typeof req.query.category === 'string' ? req.query.category : '';
@@ -367,17 +423,243 @@ router.delete('/review-sessions/:sessionId', async (req, res) => {
   }
 });
 
+router.post('/local-provider-runs/:runId/fail', async (req, res) => {
+  const { status } = req.body || {};
+  if (!REVIEW_SESSION_UUID.test(req.params.runId)
+    || !['failed', 'cancelled'].includes(status)) {
+    return res.status(400).json({ success: false, message: 'A valid local extraction run and failure status are required.' });
+  }
+  try {
+    const { data: run, error } = await supabase.from('extraction_runs')
+      .select('id, user_id, client_id, document_id, provider, status')
+      .eq('id', req.params.runId)
+      .eq('user_id', req.user.id)
+      .maybeSingle();
+    if (error) throw error;
+    if (!run || run.provider !== 'openrouter_local' || run.status !== 'processing') {
+      return res.status(404).json({ success: false, message: 'The active local OpenRouter extraction run was not found.' });
+    }
+    const { data: failedDocument, error: documentStatusError } = await supabase.from('documents_metadata')
+      .update({
+        extraction_status: 'extraction_failed',
+        pipeline_state: 'FAILED_RETRYABLE',
+        extraction_error: status === 'cancelled'
+          ? 'Local OpenRouter extraction was cancelled.'
+          : 'Local OpenRouter extraction failed before review.',
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', run.document_id)
+      .eq('client_id', run.client_id)
+      .in('extraction_status', ['awaiting_local_provider', 'extraction_failed'])
+      .select('id')
+      .maybeSingle();
+    if (documentStatusError) throw documentStatusError;
+    if (!failedDocument) {
+      return res.status(409).json({ success: false, message: 'The source document is no longer waiting for local extraction.' });
+    }
+
+    const runFinished = await finishExtractionRun(run.id, {
+      status,
+      errorCode: status === 'cancelled' ? 'LOCAL_PROVIDER_CANCELLED' : 'LOCAL_PROVIDER_FAILED',
+      errorMessage: status === 'cancelled'
+        ? 'The local OpenRouter extraction was cancelled.'
+        : 'The local OpenRouter extraction did not complete.',
+    });
+    if (!runFinished) throw new Error('The local extraction run status could not be saved.');
+    return res.json({ success: true, data: { id: run.id, status } });
+  } catch (error) {
+    console.error('[Extraction] Could not record local OpenRouter failure:', error.message);
+    return res.status(503).json({ success: false, message: 'The local extraction attempt status could not be saved.' });
+  }
+});
+
+router.post('/local-provider-result', async (req, res) => {
+  const {
+    documentId,
+    category,
+    extractionRunId,
+    model,
+    rawText,
+    inputTokens,
+    outputTokens,
+    durationMs,
+    providerRequestId,
+  } = req.body || {};
+  if (typeof documentId !== 'string' || !REVIEW_SESSION_UUID.test(documentId)
+    || typeof extractionRunId !== 'string' || !REVIEW_SESSION_UUID.test(extractionRunId)
+    || typeof category !== 'string' || !SUPPORTED_EXTRACTION_CATEGORIES.includes(category)
+    || typeof model !== 'string' || !model.trim() || model.length > 200
+    || typeof rawText !== 'string' || !rawText.trim() || rawText.length > 200_000
+    || !Number.isSafeInteger(inputTokens) || inputTokens < 0 || inputTokens > 2_000_000_000
+    || !Number.isSafeInteger(outputTokens) || outputTokens < 0 || outputTokens > 2_000_000_000
+    || !Number.isSafeInteger(durationMs) || durationMs < 0 || durationMs > 600_000
+    || (providerRequestId !== null && providerRequestId !== undefined
+      && (typeof providerRequestId !== 'string' || providerRequestId.length > 255))) {
+    return res.status(400).json({ success: false, message: 'The local OpenRouter extraction result is invalid or too large.' });
+  }
+
+  let runId = null;
+  try {
+    if (!isConnected || !supabase) {
+      return res.status(503).json({ success: false, message: 'Cloud extraction storage is unavailable.' });
+    }
+    const ownedClientIds = await getOwnedClientIds(req.user.id);
+    const [{ data: document, error: documentError }, { data: run, error: runError }] = await Promise.all([
+      supabase.from('documents_metadata')
+        .select('id, client_id, file_name, client_name, category, assessment_year, mime_type, file_type, file_size_kb, file_sha256, current_extraction_version, extraction_status, source, storage_bucket, storage_object_path, deletion_requested_at')
+        .eq('id', documentId)
+        .is('deletion_requested_at', null)
+        .in('client_id', ownedClientIds.length ? ownedClientIds : ['00000000-0000-0000-0000-000000000000'])
+        .maybeSingle(),
+      supabase.from('extraction_runs')
+        .select('id, document_id, user_id, provider, model, status')
+        .eq('id', extractionRunId)
+        .eq('user_id', req.user.id)
+        .maybeSingle(),
+    ]);
+    if (documentError) throw documentError;
+    if (runError) throw runError;
+    if (!document || document.source === 'Telegram') {
+      return res.status(404).json({ success: false, message: 'The source document was not found.' });
+    }
+    if (!isOwnedDocumentObject({
+      bucket: document.storage_bucket,
+      objectKey: document.storage_object_path,
+      userId: req.user.id,
+      clientId: document.client_id,
+      documentId: document.id,
+    })) {
+      return res.status(409).json({ success: false, message: 'The source document is not available in private storage.' });
+    }
+    if (document.extraction_status !== 'awaiting_local_provider' || document.category !== category
+      || !run || run.document_id !== document.id || run.provider !== 'openrouter_local'
+      || run.status !== 'processing' || run.model !== model) {
+      return res.status(409).json({ success: false, message: 'This local extraction request is no longer active. Retry extraction from the queue.' });
+    }
+    runId = run.id;
+
+    const fieldAliases = await getExtractionAliases(req.user.id, category, supabase);
+    const parsed = parseAndValidateExtractionOutput(rawText, category, fieldAliases);
+    const coverage = getExtractionProfileCoverage(parsed.extractedData, category);
+    const validationWarnings = [
+      ...validateExtractedDataQuality(parsed.extractedData, category),
+      ...(coverage.complete ? [] : [{
+        code: 'REQUIRED_FIELDS_MISSING',
+        message: `The ${category} extraction profile is incomplete. Missing one field from each group: ${coverage.missingGroups.map(group => group.join(' or ')).join('; ')}.`,
+        status: 'review',
+      }]),
+    ];
+    const versionResult = await saveExtractionVersion({
+      userId: req.user.id,
+      document,
+      data: parsed.extractedData,
+      category,
+      versionKind: document.current_extraction_version ? 'ai_rerun' : 'ai',
+      providerScore: parsed.providerPayload?.model_overall_confidence
+        ?? parsed.providerPayload?.accuracy_score
+        ?? parsed.providerPayload?.confidence_score,
+      providerRaw: parsed.providerPayload,
+      fieldConfidence: parsed.fieldConfidence,
+      fieldEvidence: parsed.fieldEvidence,
+      fieldSourceLabels: parsed.fieldSourceLabels,
+      aliasMappings: parsed.aliasMappings,
+      confidenceSource: 'openrouter_local',
+      validationWarnings,
+      extractionRunId,
+      supabaseClient: supabase,
+    });
+    const { data: updatedDocument, error: updateError } = await supabase.from('documents_metadata')
+      .update({
+        status: 'Extracted',
+        extraction_status: 'needs_review',
+        pipeline_state: 'NEEDS_REVIEW',
+        extracted_data: parsed.extractedData,
+        category,
+        confidence_score: versionResult.envelope?.overall_score?.review_score
+          ?? versionResult.envelope?.overall_score?.computed_score
+          ?? null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', document.id)
+      .eq('client_id', document.client_id)
+      .select()
+      .single();
+    if (updateError) throw updateError;
+
+    await finishExtractionRun(extractionRunId, {
+      status: 'succeeded',
+      inputTokens,
+      outputTokens,
+      durationMs,
+      providerRequestId,
+      costSource: 'unknown',
+    });
+    const { error: usageError } = await supabase.from('ai_usage_log').insert([{
+      client_id: document.client_id,
+      document_id: document.id,
+      operation: 'extraction',
+      model_used: model,
+      input_tokens: inputTokens,
+      output_tokens: outputTokens,
+      cost_usd: 0,
+      cost_source: 'unknown',
+      duration_ms: durationMs,
+      success: true,
+      usage_source: 'client_reported',
+    }]);
+    if (usageError) console.warn('[Extraction] Local OpenRouter usage logging was skipped:', usageError.message);
+
+    return res.json({
+      success: true,
+      source: 'openrouter_local',
+      message: 'OpenRouter extraction is ready for human review.',
+      data: {
+        ...updatedDocument,
+        extraction_version: versionResult.version || null,
+        extraction_envelope: versionResult.envelope || null,
+      },
+      review_warnings: validationWarnings,
+    });
+  } catch (error) {
+    if (runId) {
+      await finishExtractionRun(runId, {
+        status: 'failed',
+        errorCode: 'LOCAL_RESULT_VALIDATION_FAILED',
+        errorMessage: 'The local OpenRouter result could not be validated or saved.',
+      });
+    }
+    console.error('[Extraction] Local OpenRouter result could not be finalized:', error.message);
+    return res.status(Number.isInteger(error.status) ? error.status : 503).json({
+      success: false,
+      code: error.status === 502 ? 'LOCAL_PROVIDER_INVALID_OUTPUT' : undefined,
+      message: error.message || 'The local OpenRouter result could not be validated or saved.',
+    });
+  }
+});
+
 /**
  * POST /api/v1/extraction/process
- * Read file from private Supabase Storage → Send to Gemini AI → Save result to Supabase
+ * Read private source → Run deterministic extraction → Use selected AI fallback if needed
  * Body: { documentId, category? }
  */
 router.post('/process', async (req, res) => {
   const startTime = Date.now();
-  const { documentId, category, pdfPassword } = req.body || {};
+  const {
+    documentId,
+    category,
+    pdfPassword,
+    preferLocalOpenRouter = false,
+    localOpenRouterModel,
+  } = req.body || {};
 
   if (typeof documentId !== 'string' || !REVIEW_SESSION_UUID.test(documentId)) {
     return res.status(400).json({ success: false, message: 'A valid documentId is required.' });
+  }
+  if (typeof preferLocalOpenRouter !== 'boolean'
+    || (localOpenRouterModel !== undefined && (typeof localOpenRouterModel !== 'string'
+      || localOpenRouterModel.length > 200))
+    || (!preferLocalOpenRouter && localOpenRouterModel !== undefined)) {
+    return res.status(400).json({ success: false, message: 'The local OpenRouter model selection is invalid.' });
   }
   if (pdfPassword !== undefined && (typeof pdfPassword !== 'string' || pdfPassword.length > 256)) {
     return res.status(400).json({ success: false, message: 'The PDF password is invalid or too long.' });
@@ -554,6 +836,16 @@ router.post('/process', async (req, res) => {
           }];
           const combinedWarnings = [...mapped.reviewWarnings, ...qualityWarnings, ...completenessWarnings];
           const geminiApproved = isGeminiDocumentProcessingApproved();
+          if (!coverage.complete && preferLocalOpenRouter && !pdfPassword) {
+            return await createLocalOpenRouterChallenge({
+              req,
+              res,
+              document: doc,
+              category: docCategory,
+              model: localOpenRouterModel,
+              fieldAliases,
+            });
+          }
           if (!coverage.complete && geminiApproved && !pdfPassword) {
             console.info(`[Extraction] Deterministic ${docCategory} result is incomplete for doc=${doc.id}; attempting approved Gemini fallback.`);
           } else {
@@ -606,6 +898,17 @@ router.post('/process', async (req, res) => {
     } catch (workerError) {
       console.error(`[Extraction] Intake worker failed for doc=${doc.id}:`, workerError.message);
       throw workerError;
+    }
+
+    if (preferLocalOpenRouter && !pdfPassword) {
+      return await createLocalOpenRouterChallenge({
+        req,
+        res,
+        document: doc,
+        category: docCategory,
+        model: localOpenRouterModel,
+        fieldAliases,
+      });
     }
 
     // Step 3: Delegate execution to deep ExtractionEngine (AI fallback)

@@ -44,7 +44,7 @@ async function startExtractionRun({ userId, document, provider, model, schemaVer
 }
 
 async function finishExtractionRun(runId, { status, inputTokens = 0, outputTokens = 0, costUsd = 0, costSource = 'unknown', durationMs = null, providerRequestId = null, errorCode = null, errorMessage = null }) {
-  if (!supabase || !runId) return;
+  if (!supabase || !runId) return false;
   const { error } = await supabase.from('extraction_runs').update({
     status,
     input_tokens: Number.isSafeInteger(inputTokens) && inputTokens >= 0 ? inputTokens : 0,
@@ -57,7 +57,11 @@ async function finishExtractionRun(runId, { status, inputTokens = 0, outputToken
     error_message: trimText(errorMessage, 2000),
     finished_at: new Date().toISOString(),
   }).eq('id', runId);
-  if (error) console.warn('[Extraction] Could not finish durable extraction run:', error.message);
+  if (error) {
+    console.warn('[Extraction] Could not finish durable extraction run:', error.message);
+    return false;
+  }
+  return true;
 }
 
 module.exports = { getConfiguredGeminiUsageCost, startExtractionRun, finishExtractionRun };
