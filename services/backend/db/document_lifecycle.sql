@@ -154,6 +154,7 @@ DECLARE
   saved_document public.documents_metadata%ROWTYPE;
 BEGIN
   document_row := jsonb_populate_record(NULL::public.documents_metadata, p_document);
+  document_row.pipeline_state := COALESCE(document_row.pipeline_state, 'RECEIVED');
   document_row.updated_at := COALESCE(document_row.updated_at, now());
 
   PERFORM 1
