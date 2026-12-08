@@ -8,6 +8,13 @@ GRANT SELECT, INSERT, UPDATE, DELETE
   ON TABLE public.storage_cleanup_jobs, public.document_upload_reservations
   TO service_role;
 
+-- client_portal_access is used by both staff routes and portal authentication.
+-- Keep the grant here as an idempotent repair for projects where the portal
+-- migration was applied before its service-only grant or later grants changed.
+GRANT SELECT, INSERT, UPDATE, DELETE
+  ON TABLE public.client_portal_access
+  TO service_role;
+
 GRANT SELECT, INSERT, UPDATE, DELETE
   ON TABLE public.client_deletion_audit
   TO service_role;

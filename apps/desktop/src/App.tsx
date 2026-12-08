@@ -1,4 +1,5 @@
 import { Component, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
 import { getCurrent, onOpenUrl } from '@tauri-apps/plugin-deep-link';
 import { AppProvider, useAppState } from './state/store';
 import { Titlebar } from './components/Titlebar';
@@ -218,6 +219,7 @@ function AuthDeepLinkHandler() {
     };
 
     const start = async () => {
+      if (!isTauri()) return;
       try {
         unlisten = await onOpenUrl(handleUrls);
         const startUrls = await getCurrent();

@@ -16,6 +16,13 @@ test('request attribution identifies Orvexa desktop traffic on the primary API h
   });
 });
 
+test('request attribution identifies Orvexa web traffic on the primary API host', () => {
+  assert.deepEqual(getRequestAttribution(request('api.getorvexa.in', 'orvexa-web')), {
+    clientApplication: 'orvexa-web',
+    apiOrigin: 'https://api.getorvexa.in'
+  });
+});
+
 test('request attribution identifies website traffic on the legacy Render host', () => {
   assert.deepEqual(getRequestAttribution(request('orvexa-ai-8vbc.onrender.com', 'orvexa-website')), {
     clientApplication: 'orvexa-website',

@@ -58,7 +58,7 @@ async function fetchApiRequest(input: RequestInfo | URL, init?: RequestInit): Pr
   const request = new Request(input, init);
   const url = new URL(request.url);
   if (url.origin !== API_ORIGIN) return globalThis.fetch(request);
-  request.headers.set('X-Client-Application', 'orvexa-desktop');
+  request.headers.set('X-Client-Application', isDesktopApp() ? 'orvexa-desktop' : 'orvexa-web');
 
   const method = request.method.toUpperCase();
   const replaySafe = ['GET', 'HEAD', 'OPTIONS'].includes(method);

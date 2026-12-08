@@ -1,4 +1,4 @@
-const CLIENT_APPLICATIONS = new Set(['orvexa-desktop', 'orvexa-website']);
+const CLIENT_APPLICATIONS = new Set(['orvexa-desktop', 'orvexa-web', 'orvexa-website']);
 const API_ORIGINS = new Map([
   ['api.getorvexa.in', 'https://api.getorvexa.in'],
   ['orvexa-ai-8vbc.onrender.com', 'https://orvexa-ai-8vbc.onrender.com']

@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
 import { Icon } from './Icon';
 import { ThemeToggle } from './ThemeToggle';
 import { BrandLogo } from './BrandLogo';
@@ -66,6 +67,7 @@ export function Titlebar() {
   const localNotifications = useRef<NotificationItem[]>([]);
 
   useEffect(() => {
+    if (!isTauri()) return;
     let unlisten: (() => void) | undefined;
     async function initWindow() {
       try {
@@ -516,37 +518,38 @@ export function Titlebar() {
           {s.chatOpen && <span className="wc-chat-active-dot" />}
         </button>
 
-        {/* Divider */}
-        <div className="wc-divider" />
-
-        {/* Window Controls */}
-        <button className="wc-btn wc-min" onClick={handleMinimize} title="Minimize" aria-label="Minimize">
-          <svg width="11" height="11" viewBox="0 0 12 12">
-            <path d="M2 6h8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-          </svg>
-        </button>
-        <button
-          className="wc-btn wc-max"
-          onClick={handleMaximize}
-          title={isMaximized ? 'Restore' : 'Maximize'}
-          aria-label={isMaximized ? 'Restore' : 'Maximize'}
-        >
-          {isMaximized ? (
-            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="3.5" y="1.5" width="7" height="7" rx="1.2" />
-              <path d="M1.5 4.5v5a1.2 1.2 0 0 0 1.2 1.2h5" />
-            </svg>
-          ) : (
-            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="2" y="2" width="8" height="8" rx="1.5" />
-            </svg>
-          )}
-        </button>
-        <button className="wc-btn wc-close" onClick={handleClose} title="Close" aria-label="Close">
-          <svg width="11" height="11" viewBox="0 0 12 12">
-            <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-          </svg>
-        </button>
+        {isTauri() && (
+          <>
+            <div className="wc-divider" />
+            <button className="wc-btn wc-min" onClick={handleMinimize} title="Minimize" aria-label="Minimize">
+              <svg width="11" height="11" viewBox="0 0 12 12">
+                <path d="M2 6h8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              </svg>
+            </button>
+            <button
+              className="wc-btn wc-max"
+              onClick={handleMaximize}
+              title={isMaximized ? 'Restore' : 'Maximize'}
+              aria-label={isMaximized ? 'Restore' : 'Maximize'}
+            >
+              {isMaximized ? (
+                <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="3.5" y="1.5" width="7" height="7" rx="1.2" />
+                  <path d="M1.5 4.5v5a1.2 1.2 0 0 0 1.2 1.2h5" />
+                </svg>
+              ) : (
+                <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="2" y="2" width="8" height="8" rx="1.5" />
+                </svg>
+              )}
+            </button>
+            <button className="wc-btn wc-close" onClick={handleClose} title="Close" aria-label="Close">
+              <svg width="11" height="11" viewBox="0 0 12 12">
+                <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              </svg>
+            </button>
+          </>
+        )}
       </div>
     </header>
   );

@@ -4,12 +4,13 @@ const express = require('express');
 const cors = require('cors');
 const { corsOptions, isAllowedCorsOrigin } = require('../lib/corsPolicy');
 
-test('production CORS allows the desktop Vite origins and rejects unrelated origins', () => {
+test('production CORS allows the product web app and desktop Vite origins, and rejects unrelated origins', () => {
   const previousNodeEnv = process.env.NODE_ENV;
   process.env.NODE_ENV = 'production';
   try {
     assert.equal(isAllowedCorsOrigin('http://localhost:5173'), true);
     assert.equal(isAllowedCorsOrigin('http://127.0.0.1:5173'), true);
+    assert.equal(isAllowedCorsOrigin('https://app.getorvexa.in'), true);
     assert.equal(isAllowedCorsOrigin('http://localhost:5174'), false);
     assert.equal(isAllowedCorsOrigin('https://untrusted.example'), false);
   } finally {

@@ -6,6 +6,7 @@ import { AuthFormBackground } from '../components/AuthFormBackground';
 import { apiLogin, apiSignup, apiForgotPassword, apiResendEmailOtp, apiVerifyEmailOtp, AuthUser } from '../lib/api';
 import '../styles/forgot-password.css';
 import { useDispatch } from '../state/store';
+import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 
 interface WorkflowSlide {
@@ -554,14 +555,16 @@ export function AuthPage() {
         <div className="auth-header-right">
           <ThemeToggle showLabel={true} />
           <div className="auth-wc-divider" />
-          <div className="auth-window-ctrls">
-            <button className="auth-wc-btn" onClick={handleMinimize} title="Minimize">
-              <svg width="11" height="11" viewBox="0 0 12 12"><path fill="currentColor" d="M1 6h10v1H1z" /></svg>
-            </button>
-            <button className="auth-wc-btn auth-wc-close" onClick={handleClose} title="Close">
-              <svg width="11" height="11" viewBox="0 0 12 12"><path fill="currentColor" d="M2.2 1.5 6 5.3l3.8-3.8.7.7L6.7 6l3.8 3.8-.7.7L6 6.7 2.2 10.5l-.7-.7L5.3 6 1.5 2.2z" /></svg>
-            </button>
-          </div>
+          {isTauri() && (
+            <div className="auth-window-ctrls">
+              <button className="auth-wc-btn" onClick={handleMinimize} title="Minimize">
+                <svg width="11" height="11" viewBox="0 0 12 12"><path fill="currentColor" d="M1 6h10v1H1z" /></svg>
+              </button>
+              <button className="auth-wc-btn auth-wc-close" onClick={handleClose} title="Close">
+                <svg width="11" height="11" viewBox="0 0 12 12"><path fill="currentColor" d="M2.2 1.5 6 5.3l3.8-3.8.7.7L6.7 6l3.8 3.8-.7.7L6 6.7 2.2 10.5l-.7-.7L5.3 6 1.5 2.2z" /></svg>
+              </button>
+            </div>
+          )}
         </div>
       </header>
 

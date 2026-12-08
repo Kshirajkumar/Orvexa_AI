@@ -28,7 +28,29 @@ Configure backend secrets in `services/backend/.env` using `.env.example` as a r
 
 ## Backend connection and retries
 
-The desktop API client uses `https://api.getorvexa.in` as its only deployed origin. Retry-safe reads use a 10-second per-attempt timeout and make up to three attempts with 1- and 2.5-second backoff after network errors or HTTP 502/503/504. Mutations, uploads, and requests cancelled by the caller are not automatically replayed. Retries are bounded so an unavailable backend returns an error rather than hanging indefinitely.
+The app uses `https://api.getorvexa.in` as its only deployed API origin. Retry-safe reads use a 10-second per-attempt timeout and make up to three attempts with 1- and 2.5-second backoff after network errors or HTTP 502/503/504. Mutations, uploads, and requests cancelled by the caller are not automatically replayed. Retries are bounded so an unavailable backend returns an error rather than hanging indefinitely.
+
+## Browser deployment on Vercel
+
+The same React workspace can be built for a browser and hosted separately from the native Windows app. It talks directly to the production API at `https://api.getorvexa.in`; it does not use a Vercel-hosted or Windows `localhost` backend.
+
+In Vercel, import this repository and configure:
+
+- **Production branch:** `main` (merge/review the web-app changes into `main` before switching production traffic).
+- **Root Directory:** `apps/desktop`.
+- **Framework:** Vite.
+- **Install command:** `npm ci`.
+- **Build command:** `npm run build`.
+- **Output directory:** `dist`.
+- **Environment variables:** none for the frontend. The API origin is intentionally fixed in `src/lib/api.ts`.
+
+Add `app.getorvexa.in` to this Vercel project, then create the DNS record Vercel specifies at the domain provider. Leave `api.getorvexa.in` pointed at the backend deployment and keep the marketing site on `www.getorvexa.in`. The backend already permits the `https://app.getorvexa.in` browser origin; deploy the backend source changes with the web client so API traffic is attributed as `orvexa-web`.
+
+Keep Supabase secret keys, Resend credentials, and other server-only secrets in the backend host's environment—not Vercel. Keep `CLIENT_PORTAL_URL` on the backend set to `https://www.getorvexa.in`; client invitations still open the existing marketing-site portal at `/portal`. Password recovery still uses the existing `https://www.getorvexa.in/reset-password` flow.
+
+The browser version cannot use Windows Credential Manager or open files in Windows applications. It uses the server AI path; file preview/download must happen in the browser.
+
+**Do not use this browser build with real client records until web-session storage has been hardened.** The current shared app stores access and refresh tokens in browser-accessible `localStorage`; a future web production release should move browser sessions to secure, `HttpOnly`, `SameSite` cookies and test the complete login, refresh, logout, and account-recovery flows.
 
 ## Build
 
