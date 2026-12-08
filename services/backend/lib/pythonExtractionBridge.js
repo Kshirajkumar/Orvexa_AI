@@ -29,7 +29,10 @@ function buildIsolatedWorkerEnv(pdfPassword) {
     PYTHONUTF8: '1',
     PYTHONIOENCODING: 'utf-8',
   };
-  for (const key of ['PATH', 'Path', 'SYSTEMROOT', 'SystemRoot', 'TEMP', 'TMP', 'HOME']) {
+  for (const key of [
+    'PATH', 'Path', 'SYSTEMROOT', 'SystemRoot', 'TEMP', 'TMP', 'HOME',
+    'ORVEXA_CLAMAV_BIN', 'ORVEXA_REQUIRE_MALWARE_SCAN',
+  ]) {
     if (process.env[key]) safeEnv[key] = process.env[key];
   }
   if (typeof pdfPassword === 'string' && pdfPassword.length > 0) safeEnv.ORVEXA_PDF_PASSWORD = pdfPassword;

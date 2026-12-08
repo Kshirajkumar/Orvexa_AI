@@ -11,6 +11,7 @@ from extraction_worker.security_gate import (
     SecurityGateError,
     detect_mime_from_bytes,
     run_security_gate,
+    scan_with_clamav,
 )
 
 
@@ -78,6 +79,25 @@ class SecurityGateTests(unittest.TestCase):
     def test_detects_json_and_csv(self) -> None:
         self.assertEqual(detect_mime_from_bytes(b'{"a": 1}'), "application/json")
         self.assertEqual(detect_mime_from_bytes(b"date,amount\n2025-04-01,100\n"), "text/csv")
+
+    def test_clamav_adapter_maps_clean_malware_and_scanner_failures(self) -> None:
+        class Completed:
+            def __init__(self, returncode: int, stdout: bytes = b"", stderr: bytes = b"") -> None:
+                self.returncode = returncode
+                self.stdout = stdout
+                self.stderr = stderr
+
+        import unittest.mock as mock
+        with mock.patch("extraction_worker.security_gate.subprocess.run", return_value=Completed(0)):
+            self.assertTrue(scan_with_clamav(b"safe", "clamscan").clean)
+        with mock.patch("extraction_worker.security_gate.subprocess.run", return_value=Completed(1, b"Eicar-Test-Signature")):
+            result = scan_with_clamav(b"bad", "clamscan")
+            self.assertFalse(result.clean)
+            self.assertEqual(result.signature, "Eicar-Test-Signature")
+        with mock.patch("extraction_worker.security_gate.subprocess.run", return_value=Completed(2, stderr=b"database unavailable")):
+            result = scan_with_clamav(b"unknown", "clamscan")
+            self.assertFalse(result.clean)
+            self.assertIn("database unavailable", result.error)
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ from .extractors.digital_pdf import PdfPasswordRequiredError, extract_digital_pd
 from .extractors.ocr import extract_ocr
 from .extractors.tabular import extract_csv_records, extract_excel_records
 from .logging_utils import get_logger
-from .security_gate import SecurityGateError, run_security_gate
+from .security_gate import SecurityGateError, run_security_gate, scan_with_clamav
 
 logger = get_logger("extraction_worker.cli")
 
@@ -34,8 +34,15 @@ def run_extraction(
 ) -> dict[str, Any]:
     """Run intake security gate, rule classification, and Tier 0/1 extraction."""
     logger.info("Processing doc_id=%s stage=INTAKE", doc_id)
+    clamav_bin = os.environ.get("ORVEXA_CLAMAV_BIN", "").strip()
+    require_malware_scan = os.environ.get("ORVEXA_REQUIRE_MALWARE_SCAN", "false").lower() == "true"
+    scanner = (lambda payload: scan_with_clamav(payload, clamav_bin)) if clamav_bin else None
     try:
-        mime, data = run_security_gate(input_path)
+        mime, data = run_security_gate(
+            input_path,
+            scanner=scanner,
+            require_scanner=require_malware_scan,
+        )
     except SecurityGateError as exc:
         logger.warning("Quarantined doc_id=%s code=%s", doc_id, exc.code)
         return {

@@ -7,6 +7,7 @@ limits, and optional ClamAV malware scanning via an injectable scanner seam.
 
 from dataclasses import dataclass
 import io
+import subprocess
 from pathlib import Path, PurePosixPath
 import re
 from typing import Callable, Optional
@@ -36,6 +37,28 @@ class ScanResult:
 
 
 ScannerFn = Callable[[bytes], ScanResult]
+
+
+def scan_with_clamav(data: bytes, executable: str) -> ScanResult:
+    """Scan bytes through a local clamscan binary without invoking a shell."""
+    try:
+        result = subprocess.run(
+            [executable, "--no-summary", "--stdin"],
+            input=data,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return ScanResult(clean=False, error=f"ClamAV scan unavailable: {exc}")
+    if result.returncode == 0:
+        return ScanResult(clean=True)
+    if result.returncode == 1:
+        signature = result.stdout.decode("utf-8", errors="replace").strip() or "unknown threat"
+        return ScanResult(clean=False, signature=signature)
+    detail = result.stderr.decode("utf-8", errors="replace").strip() or "unknown scanner error"
+    return ScanResult(clean=False, error=detail)
 
 
 def detect_mime_from_bytes(data: bytes) -> str:
