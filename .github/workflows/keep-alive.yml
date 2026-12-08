@@ -1,0 +1,20 @@
+name: Orvexa Keep-Alive Scheduler
+
+on:
+  schedule:
+    # GitHub Actions fastest schedule is every 5 minutes (well under Render's 15-min sleep)
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  keep-alive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Orvexa Main Backend (api.getorvexa.in)
+        run: |
+          curl -fsS --max-time 60 "https://api.getorvexa.in/api/v1/health"
+
+      - name: Ping Orvexa Status Monitor (replace URL after deploying to Render)
+        continue-on-error: true
+        run: |
+          curl -fsS --max-time 60 "https://api.getorvexa.in/api/cron/pulse"
