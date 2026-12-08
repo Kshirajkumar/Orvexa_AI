@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { getWorkerDisposition, hasUsableExtractionData } = require('../lib/hybridExtraction');
+const { getWorkerDisposition, hasUsableExtractionData, getClassificationMismatch } = require('../lib/hybridExtraction');
 
 test('hybrid extraction accepts deterministic results and sends valid empty results to the provider', () => {
   assert.equal(getWorkerDisposition({ pipeline_state: 'EXTRACTED', records: [{ field: 'name', value: 'Riya Shah' }] }), 'extracted');
@@ -22,4 +22,14 @@ test('only category-compatible deterministic fields count as usable extraction d
   assert.equal(hasUsableExtractionData({ opening_balance: null }, 'BankStatement'), false);
   assert.equal(hasUsableExtractionData({ opening_balance: 0 }, 'BankStatement'), true);
   assert.equal(hasUsableExtractionData({ pan: 'ABCDE1234F' }, 'IncomeTax'), true);
+});
+
+test('worker classification mismatch is surfaced before provider fallback', () => {
+  const mismatch = getClassificationMismatch({
+    classification: { doc_type: 'form16_part_b', confidence: 0.7 },
+  }, 'GST');
+  assert.deepEqual(mismatch, { detected: 'form16_part_b', detectedCategory: 'Form16', confidence: 0.7 });
+  assert.equal(getClassificationMismatch({
+    classification: { doc_type: 'form16_part_b', confidence: 0.7 },
+  }, 'Form16'), null);
 });

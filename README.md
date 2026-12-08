@@ -127,6 +127,8 @@ WHATSAPP_APP_SECRET=your-meta-app-secret
 
 Use the Docker runtime with the repository root as the Render service root and `services/backend/Dockerfile` as the Dockerfile path. The root build context is required because the backend imports shared extraction contracts from `packages/extraction-contracts`. The image installs Python dependencies and native Tesseract OCR together. Set the required backend secrets and Supabase settings in Render's environment configuration; do not add `.env` to the image. Keep `GEMINI_DOCUMENT_PROCESSING_APPROVED=false` unless the practice has approved Google's processing of its document data; enabling it sends the original document to Gemini without automated PII redaction. If provider prices are configured, set both `GEMINI_INPUT_COST_PER_MILLION_USD` and `GEMINI_OUTPUT_COST_PER_MILLION_USD`; otherwise usage costs remain explicitly unknown. Use `/api/v1/health` as the health-check path.
 
+After deployment, use the protected `/api/v1/health/detailed` endpoint with `x-ops-token` to verify `extractionWorker.status === "ready"`. The public health endpoint only proves that Node/Express is running; it intentionally does not claim that the Python extraction dependencies are ready.
+
 ### 2. Run development
 
 You can run both backend and desktop UI concurrently using the built-in runner:

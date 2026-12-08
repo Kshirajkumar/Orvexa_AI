@@ -34,7 +34,7 @@ const { validateExtractedDataQuality } = require('../lib/extractionValidation');
 const { getExtractionProfileCoverage } = require('../lib/extractionProfiles');
 const { ORVEXA_EXTRACTION_SYSTEM_PROMPT } = require('../lib/systemPrompt');
 const { fetchWithRetry } = require('../lib/providerRequest');
-const { getWorkerDisposition, hasUsableExtractionData } = require('../lib/hybridExtraction');
+const { getWorkerDisposition, hasUsableExtractionData, getClassificationMismatch } = require('../lib/hybridExtraction');
 const {
   getExtractionAliases,
   mapExtractionFields,
@@ -782,6 +782,14 @@ router.post('/process', async (req, res) => {
         pdfPassword,
       });
       const workerDisposition = getWorkerDisposition(workerResult);
+
+      const categoryMismatch = getClassificationMismatch(workerResult, docCategory);
+      if (categoryMismatch) {
+        const mismatchError = new Error(`This file appears to be ${categoryMismatch.detectedCategory}, but it is selected as ${docCategory}. Choose the matching document type and retry.`);
+        mismatchError.status = 422;
+        mismatchError.code = 'DOCUMENT_CATEGORY_MISMATCH';
+        throw mismatchError;
+      }
 
       if (workerDisposition === 'quarantined') {
         await supabase.from('documents_metadata').update({

@@ -51,4 +51,25 @@ function hasUsableExtractionData(data, category) {
   return Object.values(validData || {}).some(hasMeaningfulValue);
 }
 
-module.exports = { getWorkerDisposition, hasUsableExtractionData };
+function getClassificationMismatch(result, category) {
+  const detected = String(result?.classification?.doc_type || '').trim();
+  const confidence = Number(result?.classification?.confidence);
+  if (!detected || !Number.isFinite(confidence) || confidence < 0.7) return null;
+
+  const detectedCategory = {
+    form16_part_a: 'Form16',
+    form16_part_b: 'Form16',
+    salary_slip: 'Form16',
+    bank_statement: 'BankStatement',
+    interest_certificate: 'BankStatement',
+    itr1: 'ITR1',
+    itr2: 'ITR2',
+    ais_json: 'IncomeTax',
+    tis_json: 'IncomeTax',
+    notice: 'Notice',
+  }[detected];
+  if (!detectedCategory || detectedCategory === category) return null;
+  return { detected, detectedCategory, confidence };
+}
+
+module.exports = { getWorkerDisposition, hasUsableExtractionData, getClassificationMismatch };

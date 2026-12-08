@@ -20,6 +20,9 @@ const execFileAsync = promisify(execFile);
 const WORKER_DIR = path.join(__dirname, '..', 'extraction-worker');
 const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_STDOUT_BYTES = 10 * 1024 * 1024;
+const DEFAULT_PYTHON_CANDIDATES = process.platform === 'win32'
+  ? ['python', 'python3']
+  : ['/opt/venv/bin/python', 'python3', 'python'];
 
 function buildIsolatedWorkerEnv(pdfPassword) {
   const safeEnv = {
@@ -66,14 +69,37 @@ function normalizeWorkerExecutionError(error) {
     .filter((value) => typeof value === 'string')
     .join('\n');
   const missingPillow = /No module named ['"]PIL['"]/.test(diagnostic);
+  const missingPython = error?.code === 'ENOENT' || /not found|is not recognized/i.test(diagnostic);
   const normalized = new Error(missingPillow
     ? 'Image extraction is unavailable because Pillow is missing from the backend worker environment. Install services/backend/extraction-worker/requirements.txt and redeploy.'
+    : missingPython
+      ? 'Extraction is unavailable because the configured Python worker is not installed. Set PYTHON_EXTRACTION_BIN to the Python interpreter with the extraction-worker requirements installed, then redeploy.'
     : error?.killed
       ? 'The extraction worker timed out. The original document is safe in private storage; retry when ready.'
       : 'The extraction worker failed. Check the backend worker configuration and logs, then retry.');
-  normalized.status = missingPillow ? 503 : 502;
-  normalized.code = missingPillow ? 'WORKER_DEPENDENCY_MISSING' : 'WORKER_EXECUTION_FAILED';
+  normalized.status = missingPillow || missingPython ? 503 : 502;
+  normalized.code = missingPillow || missingPython ? 'WORKER_DEPENDENCY_MISSING' : 'WORKER_EXECUTION_FAILED';
   return normalized;
+}
+
+function resolvePythonBinary(explicitBinary) {
+  if (explicitBinary) return explicitBinary;
+  return process.env.PYTHON_EXTRACTION_BIN || DEFAULT_PYTHON_CANDIDATES[0];
+}
+
+async function checkPythonExtractionWorker({ pythonBin = resolvePythonBinary(), timeoutMs = 5_000 } = {}) {
+  try {
+    await execFileAsync(pythonBin, ['-c', 'import shutil; import PIL, pypdfium2, pdfplumber, openpyxl, pytesseract; assert shutil.which("tesseract"), "tesseract executable is missing"'], {
+      cwd: WORKER_DIR,
+      env: buildIsolatedWorkerEnv(),
+      timeout: timeoutMs,
+      windowsHide: true,
+    });
+    return { status: 'ready', pythonBin };
+  } catch (error) {
+    const normalized = normalizeWorkerExecutionError(error);
+    return { status: 'unavailable', pythonBin, code: normalized.code, message: normalized.message };
+  }
 }
 
 /**
@@ -88,7 +114,7 @@ async function runPythonExtractionWorker({
   assessmentYear = '2026-27',
   category = 'General',
   pdfPassword,
-  pythonBin = process.env.PYTHON_EXTRACTION_BIN || 'python',
+  pythonBin = resolvePythonBinary(),
   timeoutMs = DEFAULT_TIMEOUT_MS,
 }) {
   if (!Buffer.isBuffer(buffer) || !buffer.length) {
@@ -240,6 +266,8 @@ module.exports = {
   canonicalResultToExtractionPayload,
   mapCategoryToDocType,
   normalizeWorkerExecutionError,
+  resolvePythonBinary,
+  checkPythonExtractionWorker,
   resolveFyFromAy,
   runPythonExtractionWorker,
 };

@@ -20,6 +20,13 @@ MAX_IMAGE_DIM_PX = 3200
 LOW_OCR_CONFIDENCE_THRESHOLD = 0.65
 
 OCR_FIELD_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
+    ("invoice_number", re.compile(r"(?:Invoice|Inv\.?)\s*(?:No\.?|Number|#)\s*[:\-]?\s*([A-Z0-9][A-Z0-9/\-]{2,})", re.IGNORECASE), "str"),
+    ("invoice_date", re.compile(r"(?:Invoice|Inv\.?)\s*Date\s*[:\-]?\s*(\d{1,2}[\-/]\d{1,2}[\-/]\d{2,4}|\d{4}[\-/]\d{1,2}[\-/]\d{1,2})", re.IGNORECASE), "str"),
+    ("vendor_name", re.compile(r"(?:Supplier|Vendor|Seller)\s*Name\s*[:\-]?\s*([^\n]{2,80})", re.IGNORECASE), "str"),
+    ("vendor_gstin", re.compile(r"(?:Supplier|Vendor|Seller)?\s*GSTIN\s*[:\-]?\s*([0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][A-Z0-9]Z[A-Z0-9])", re.IGNORECASE), "str"),
+    ("taxable_value", re.compile(r"Taxable\s*(?:Value|Amount)\s*[:\-]?\s*((?:INR|Rs\.?)?\s*[\d,]+(?:\.\d{1,2})?)", re.IGNORECASE), "amount"),
+    ("total_gst", re.compile(r"(?:Total\s+)?GST\s*(?:Amount|Tax)?\s*[:\-]?\s*((?:INR|Rs\.?)?\s*[\d,]+(?:\.\d{1,2})?)", re.IGNORECASE), "amount"),
+    ("grand_total", re.compile(r"(?:Grand\s+Total|Total\s+Invoice\s+Value|Total\s+Amount)\s*[:\-]?\s*((?:INR|Rs\.?)?\s*[\d,]+(?:\.\d{1,2})?)", re.IGNORECASE), "amount"),
     ("pan", re.compile(r"\bPAN\s*(?:No\.?)?\s*[:\-]?\s*([A-Z]{5}[0-9]{4}[A-Z])\b", re.IGNORECASE), "str"),
     ("gross_salary", re.compile(r"Gross\s+Salary\s*[:\-]?\s*([₹Rs.\s\d,]+(?:\.\d{1,2})?)", re.IGNORECASE), "amount"),
     ("total_tds", re.compile(r"(?:Total\s+TDS|Tax\s+Deducted)\s*[:\-]?\s*([₹Rs.\s\d,]+(?:\.\d{1,2})?)", re.IGNORECASE), "amount"),

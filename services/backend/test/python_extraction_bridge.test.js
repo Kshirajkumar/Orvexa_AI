@@ -4,6 +4,7 @@ const {
   buildIsolatedWorkerEnv,
   canonicalResultToExtractionPayload,
   normalizeWorkerExecutionError,
+  resolvePythonBinary,
   runPythonExtractionWorker,
 } = require('../lib/pythonExtractionBridge');
 
@@ -28,6 +29,28 @@ test('worker failures do not expose command arguments or Python tracebacks to AP
   assert.equal(error.code, 'WORKER_EXECUTION_FAILED');
   assert.equal(error.status, 502);
   assert.doesNotMatch(error.message, /private\.png|Traceback|secret detail/);
+});
+
+test('missing Python interpreter is reported as a deployment dependency error', () => {
+  const error = normalizeWorkerExecutionError({
+    code: 'ENOENT',
+    message: 'spawn missing-python ENOENT',
+  });
+
+  assert.equal(error.code, 'WORKER_DEPENDENCY_MISSING');
+  assert.equal(error.status, 503);
+  assert.match(error.message, /PYTHON_EXTRACTION_BIN/);
+});
+
+test('worker uses the explicit deployment interpreter when configured', () => {
+  const previous = process.env.PYTHON_EXTRACTION_BIN;
+  process.env.PYTHON_EXTRACTION_BIN = '/opt/venv/bin/python';
+  try {
+    assert.equal(resolvePythonBinary(), '/opt/venv/bin/python');
+  } finally {
+    if (previous === undefined) delete process.env.PYTHON_EXTRACTION_BIN;
+    else process.env.PYTHON_EXTRACTION_BIN = previous;
+  }
 });
 
 test('buildIsolatedWorkerEnv strips Supabase, database, and AI secrets', () => {

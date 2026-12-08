@@ -78,6 +78,35 @@ class OcrTests(unittest.TestCase):
         self.assertEqual(calls["count"], 2)
         self.assertEqual(records[0].value, 900000.0)
 
+    def test_extracts_common_gst_invoice_fields_from_image_text(self) -> None:
+        words = [
+            OcrWord("Invoice", 10, 10, 70, 20, 0.95),
+            OcrWord("No:", 85, 10, 35, 20, 0.95),
+            OcrWord("INV-2026-001", 130, 10, 150, 20, 0.95),
+            OcrWord("Taxable", 10, 50, 70, 20, 0.95),
+            OcrWord("Value:", 85, 50, 55, 20, 0.95),
+            OcrWord("1,000.00", 150, 50, 90, 20, 0.95),
+            OcrWord("Grand", 10, 90, 55, 20, 0.95),
+            OcrWord("Total:", 70, 90, 55, 20, 0.95),
+            OcrWord("1,180.00", 140, 90, 90, 20, 0.95),
+        ]
+        records, _ = extract_ocr(
+            b"fake-invoice",
+            mime="image/png",
+            doc_id="doc_invoice",
+            client_id="cli_1",
+            firm_id="firm_1",
+            fy="2025-26",
+            ay="2026-27",
+            doc_type="general",
+            preprocessor=lambda _b, _v: (b"png", 1000, 1000, 0),
+            ocr_runner=lambda _b, _p: words,
+        )
+        by_field = {r.field: r for r in records}
+        self.assertEqual(by_field["invoice_number"].value, "INV-2026-001")
+        self.assertEqual(by_field["taxable_value"].value, 1000.0)
+        self.assertEqual(by_field["grand_total"].value, 1180.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -40,6 +40,7 @@ const { captureWhatsAppWebhookBody } = require('./lib/whatsappWebhookSecurity');
 const { getRequestAttribution } = require('./lib/requestAttribution');
 const { corsOptions } = require('./lib/corsPolicy');
 const logger = require('./lib/logger');
+const { checkPythonExtractionWorker } = require('./lib/pythonExtractionBridge');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -134,6 +135,7 @@ app.get('/api/v1/health/detailed', requireOpsToken, async (_req, res) => {
   let dbStatus = 'demo_mode';
   let totalClients = 0;
   let cleanupTrackingStatus = 'not_checked';
+  const extractionWorker = await checkPythonExtractionWorker();
 
   if (isConnected) {
     const [clientsResult, cleanupResult] = await Promise.allSettled([
@@ -182,6 +184,7 @@ app.get('/api/v1/health/detailed', requireOpsToken, async (_req, res) => {
       status: cleanupTrackingStatus,
       migration: 'document_lifecycle.sql'
     },
+    extractionWorker,
     ai: {
       provider: 'Google Gemini',
       model: process.env.GEMINI_MODEL || 'gemini-1.5-flash',
