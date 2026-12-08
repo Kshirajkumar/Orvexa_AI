@@ -38,3 +38,11 @@ test('extraction_pipeline_v2.sql defines tenant-scoped job queue, lease-expiry r
   assert.match(sql, /REVOKE ALL ON FUNCTION public\.cleanup_expired_document_passwords\(\) FROM PUBLIC, anon, authenticated/i);
   assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.cleanup_expired_document_passwords\(\) TO service_role/i);
 });
+
+test('extraction_fk_indexes.sql covers advisor-reported extraction and outbox foreign keys', () => {
+  const sqlPath = path.join(__dirname, '..', 'db', 'extraction_fk_indexes.sql');
+  const sql = fs.readFileSync(sqlPath, 'utf8');
+  assert.match(sql, /extraction_jobs_document_id_idx/);
+  assert.match(sql, /extraction_field_aliases_created_by_idx/);
+  assert.match(sql, /website_email_outbox_template_key_idx/);
+});
