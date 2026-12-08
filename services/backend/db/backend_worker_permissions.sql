@@ -19,6 +19,24 @@ GRANT SELECT, INSERT, UPDATE, DELETE
   ON TABLE public.client_deletion_audit
   TO service_role;
 
+-- Durable extraction review routes read these tables directly and update queue
+-- state through the RPCs below. Keep these grants in the same repair script so
+-- a fresh Render/Supabase deployment cannot restore only half of the backend.
+GRANT SELECT, INSERT, UPDATE, DELETE
+  ON TABLE public.extraction_review_sessions,
+             public.extraction_review_session_items,
+             public.extraction_versions
+  TO service_role;
+
+GRANT SELECT
+  ON TABLE public.supported_country_timezones
+  TO service_role;
+
+GRANT EXECUTE ON FUNCTION public.start_extraction_review_session(uuid, uuid) TO service_role;
+GRANT EXECUTE ON FUNCTION public.append_extraction_review_session_items(uuid, uuid, jsonb) TO service_role;
+GRANT EXECUTE ON FUNCTION public.update_extraction_review_session_item(uuid, uuid, uuid, text, uuid, text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.cancel_extraction_review_session(uuid, uuid) TO service_role;
+
 GRANT EXECUTE ON FUNCTION public.claim_storage_cleanup_job() TO service_role;
 GRANT EXECUTE ON FUNCTION public.complete_storage_cleanup_job(uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION public.fail_storage_cleanup_job(uuid, text) TO service_role;

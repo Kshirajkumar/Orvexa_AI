@@ -6,7 +6,6 @@ const { supabase, isConnected } = require('../db/supabase');
 const { requireAuth } = require('../middleware/requireAuth');
 const { requireClientPortalAuth } = require('../middleware/requireClientPortalAuth');
 const { ACCOUNT_ROLE, isClientAccount } = require('../lib/accountRoles');
-const { assertOwnedClient } = require('../lib/ownership');
 const { getSupabaseConfigurationMessage } = require('../lib/supabaseErrors');
 const telegramRouter = require('./telegram');
 const { consume, RateLimiterUnavailableError } = require('../lib/rateLimiter');
@@ -302,10 +301,6 @@ async function requireStaffClient(req, res) {
     res.status(503).json({ success: false, message: 'Client portal administration is temporarily unavailable.' });
     return null;
   }
-  if (!(await assertOwnedClient(req.user.id, req.params.clientId))) {
-    res.status(404).json({ success: false, message: 'Client not found.' });
-    return null;
-  }
   const { data, error } = await supabase
     .from('clients')
     .select('id, name, email, status, telegram_chat_id')
@@ -333,11 +328,19 @@ router.get('/clients/:clientId/access', requireAuth, async (req, res) => {
     let invitation = null;
     let invitationStatus = 'not_started';
     let accessWarning = null;
+    if (client.email) {
+      try {
+        getClientPortalBaseUrl();
+      } catch (urlError) {
+        accessWarning = /CLIENT_PORTAL_URL/i.test(String(urlError.message || ''))
+          ? 'Client portal URL is not configured on the backend. Set CLIENT_PORTAL_URL and retry.'
+          : 'Client portal URL is not valid on the backend. Check CLIENT_PORTAL_URL and retry.';
+      }
+    }
     if (!data?.user_id && client.email && data?.access_status !== 'revoked') {
       try {
-        // Reuse an active invite, or rotate an expired unused invite into a
-        // fresh 30-day invite while loading access. A claimed account is handled
-        // above and never receives another account-creation link.
+        // Status reads must stay read-only. Invitation creation/rotation belongs
+        // to the explicit invite action below so opening a card stays fast.
         const pendingInvite = await getActiveClientPortalInvite(client.id, client.email);
         if (pendingInvite?.token_ciphertext) {
           try {
@@ -350,23 +353,10 @@ router.get('/clients/:clientId/access', requireAuth, async (req, res) => {
             console.error('[Client Portal] Could not restore pending invitation link:', inviteError.message);
           }
         }
-        if (!invitation) {
-          const renewedInvite = await getOrCreateClientPortalInvite({
-            clientId: client.id,
-            email: client.email,
-            createdBy: req.user.id,
-            storeEncryptedToken: true,
-          });
-          invitation = {
-            status: 'pending',
-            link: getClientPortalInvitationLink(renewedInvite.token),
-            expiresAt: renewedInvite.expiresAt,
-          };
-          invitationStatus = 'invitation_pending';
-        }
+        if (pendingInvite) invitationStatus = 'invitation_pending';
       } catch (inviteError) {
         console.error('[Client Portal] Could not prepare portal invitation while loading access:', inviteError.message);
-        accessWarning = getSupabaseConfigurationMessage(inviteError, 'client portal invitations')
+        accessWarning = accessWarning || getSupabaseConfigurationMessage(inviteError, 'client portal invitations')
           || (/CLIENT_PORTAL_URL|Portal invitation/i.test(String(inviteError.message || ''))
             ? 'Client portal links are not configured on the backend. Set CLIENT_PORTAL_URL and retry.'
             : 'Portal invitation link could not be generated right now.');

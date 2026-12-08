@@ -90,6 +90,7 @@ export function ClientsPage() {
           setPortalAccessEnabled(access.linked);
           setPortalStatus(access.status);
           setPortalTelegramLinked(access.telegramLinked);
+          if (access.warning) setPortalMessage(access.warning);
           if (access.portalLink) setPortalInviteLink(access.portalLink);
         }
       })
@@ -104,17 +105,6 @@ export function ClientsPage() {
       });
     return () => { disposed = true; };
   }, [selectedClient?.id, portalAccessRetry]);
-  React.useEffect(() => {
-    if (!selectedClient || portalStatus !== 'unavailable' || !portalError) return undefined;
-    const timer = window.setTimeout(() => {
-      setPortalStatus('pending');
-      setPortalAccessLoading(true);
-      setPortalError('');
-      setPortalAccessRetry(retry => retry + 1);
-    }, 15000);
-    return () => window.clearTimeout(timer);
-  }, [selectedClient?.id, portalStatus, portalError]);
-
   function openClientDetails(client: (typeof s.clients)[number]) {
     setPortalAccessLoading(true);
     setPortalStatus('pending');

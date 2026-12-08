@@ -640,6 +640,7 @@ export interface ClientPortalAccess {
   invitation?: { status: string; link: string; expiresAt: string } | null;
   portalLink: string | null;
   telegramLinked: boolean;
+  warning?: string | null;
 }
 
 export async function fetchClientPortalAccess(clientId: string): Promise<ClientPortalAccess> {
@@ -650,6 +651,7 @@ export async function fetchClientPortalAccess(clientId: string): Promise<ClientP
   }>(
     `${API_BASE_URL}/client-portal/clients/${encodeURIComponent(clientId)}/access`,
     { method: 'GET', headers: authHeaders() },
+    true,
   );
   if (!response.success || !response.data) {
     throw new Error(response.message || 'Could not load client portal access.');
