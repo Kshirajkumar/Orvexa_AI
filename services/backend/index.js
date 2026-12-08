@@ -122,6 +122,17 @@ app.get('/api/v1/health', (_req, res) => {
   res.json({ status: 'ok', service: 'Orvexa Backend API' });
 });
 
+// Readiness verifies the dependency required by document extraction without exposing ops data.
+app.get('/api/v1/health/ready', async (_req, res) => {
+  const extractionWorker = await checkPythonExtractionWorker();
+  const ready = extractionWorker.status === 'ready';
+  res.status(ready ? 200 : 503).json({
+    status: ready ? 'ok' : 'not_ready',
+    service: 'Orvexa Backend API',
+    extractionWorker: { status: extractionWorker.status, code: extractionWorker.code || null },
+  });
+});
+
 function requireOpsToken(req, res, next) {
   const expected = Buffer.from(process.env.OPS_HEALTH_TOKEN || '');
   const given = Buffer.from(req.get('x-ops-token') || '');
