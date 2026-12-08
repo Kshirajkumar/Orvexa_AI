@@ -101,6 +101,11 @@ function isRetryableExtractionError(error: unknown): boolean {
   return [429, 502, 503, 504].includes(error.status);
 }
 
+function isConnectivityExtractionError(error: unknown, detail: string): boolean {
+  if (error instanceof ExtractionRequestError && error.code === 'WORKER_DEPENDENCY_MISSING') return false;
+  return /unavailable|could not be reached|connection|timed out|timeout/i.test(detail);
+}
+
 function waitForExtractionRetry(milliseconds: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.reject(signal.reason);
 
@@ -989,7 +994,7 @@ export function ExtractPage() {
             });
             continue;
           }
-          const isConnectivity = /unavailable|could not be reached|connection|timed out|timeout/i.test(detail);
+          const isConnectivity = isConnectivityExtractionError(error, detail);
           if (!navigator.onLine || isConnectivity) {
             setConnectionState(navigator.onLine ? 'reconnecting' : 'offline');
           }

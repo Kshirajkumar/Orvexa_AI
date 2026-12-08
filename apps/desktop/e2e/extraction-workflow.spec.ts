@@ -38,6 +38,8 @@ async function installApiFixtures(
   formCode: 'ITR1' | 'ITR2',
   includeSecondClient = false,
   failExtractionAttempts = 0,
+  failureCode = 'TEMPORARY_WORKER_FAILURE',
+  failureMessage = 'Temporary worker failure.',
 ) {
   let reviewSession: {
     id: string;
@@ -150,8 +152,8 @@ async function installApiFixtures(
       if (extractionAttempts <= failExtractionAttempts) {
         return json(route, {
           success: false,
-          code: 'TEMPORARY_WORKER_FAILURE',
-          message: 'Temporary worker failure.',
+          code: failureCode,
+          message: failureMessage,
         }, 503);
       }
       return json(route, {
@@ -312,6 +314,36 @@ test('transient extraction failures retry at most three times and show the retry
   await expect(page.getByLabel('Extraction queue').getByText(/Retry limit reached \(3\/3\)/))
     .toBeVisible({ timeout: 10_000 });
   expect(getExtractionAttempts()).toBe(4);
+});
+
+test('permanent worker dependency failure does not show a false reconnecting state', async ({ page }) => {
+  await page.addInitScript(({ session }) => {
+    localStorage.setItem('taxflow_session', JSON.stringify(session));
+  }, { session: { user, token: 'e2e-token', refreshToken: 'e2e-refresh-token' } });
+  await installApiFixtures(
+    page,
+    'ITR1',
+    false,
+    1,
+    'WORKER_DEPENDENCY_MISSING',
+    'Extraction is unavailable because the configured Python worker is not installed.',
+  );
+
+  await page.goto('/');
+  await expect(page.getByRole('banner').getByText('Dashboard')).toBeVisible({ timeout: 15_000 });
+  const tourSkip = page.getByRole('button', { name: 'Skip for now' });
+  if (await tourSkip.isVisible()) await tourSkip.click();
+  await page.getByRole('button', { name: 'Invoice Extraction' }).click();
+  await expect(page.getByText('Configure extraction')).toBeVisible();
+  await page.getByRole('button', { name: 'ITR-1 (Sahaj) Structured fields' }).click();
+  await page.locator('input[type="file"]').first().setInputFiles({
+    name: 'worker-missing.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.4\n% E2E dependency fixture\n'),
+  });
+  await page.getByRole('button', { name: /Upload & extract/i }).click();
+  await expect(page.getByLabel('Extraction queue').getByText(/configured Python worker is not installed/)).toBeVisible();
+  await expect(page.getByText('Reconnecting to Orvexa')).toHaveCount(0);
 });
 
 test('CA is advanced to the next queued document after approving the current file', async ({ page }) => {
