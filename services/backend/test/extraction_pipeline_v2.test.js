@@ -46,3 +46,18 @@ test('extraction_fk_indexes.sql covers advisor-reported extraction and outbox fo
   assert.match(sql, /extraction_field_aliases_created_by_idx/);
   assert.match(sql, /website_email_outbox_template_key_idx/);
 });
+
+test('extraction_error_column.sql persists worker/security failure diagnostics', () => {
+  const sqlPath = path.join(__dirname, '..', 'db', 'extraction_error_column.sql');
+  const sql = fs.readFileSync(sqlPath, 'utf8');
+  assert.match(sql, /ALTER TABLE public\.documents_metadata/i);
+  assert.match(sql, /ADD COLUMN IF NOT EXISTS extraction_error TEXT/i);
+});
+
+test('extraction route checks persisted quarantine/password state updates', () => {
+  const routePath = path.join(__dirname, '..', 'routes', 'extraction.js');
+  const source = fs.readFileSync(routePath, 'utf8');
+  assert.match(source, /workerDisposition === 'quarantined'[\s\S]*const \{ error: stateError \}/);
+  assert.match(source, /workerDisposition === 'awaiting_password'[\s\S]*const \{ error: stateError \}/);
+  assert.match(source, /if \(stateError\) throw stateError;/);
+});

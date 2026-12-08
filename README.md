@@ -80,6 +80,7 @@ To set up or refresh your Supabase database:
 7. **Telegram and client portal**: From `services/backend`, run `npm run migrate:telegram` with `DATABASE_URL` set for the same project. Follow the [Telegram integration guide](docs/telegram-integration.md) for portal, bucket, and relay setup.
 8. **Backend worker permissions**: After applying the document lifecycle, inbox automation, and website email outbox schemas, run [`services/backend/db/backend_worker_permissions.sql`](services/backend/db/backend_worker_permissions.sql) in the same project's Supabase SQL Editor. This grants worker access only to `service_role`; never grant these permissions to `anon` or `authenticated`.
 9. **Extraction FK indexes**: Apply [`services/backend/db/extraction_fk_indexes.sql`](services/backend/db/extraction_fk_indexes.sql) after the extraction aliases, extraction pipeline, and email outbox schemas. It covers the advisor-reported foreign-key scans for extraction jobs, aliases, and the email outbox.
+10. **Extraction error diagnostics**: Apply [`services/backend/db/extraction_error_column.sql`](services/backend/db/extraction_error_column.sql) after the document lifecycle schema. It adds the durable `documents_metadata.extraction_error` field used by quarantine and password-protected-document states.
 
 ---
 

@@ -792,12 +792,13 @@ router.post('/process', async (req, res) => {
       }
 
       if (workerDisposition === 'quarantined') {
-        await supabase.from('documents_metadata').update({
+        const { error: stateError } = await supabase.from('documents_metadata').update({
           extraction_status: 'failed',
           pipeline_state: 'QUARANTINED',
           extraction_error: workerResult.error?.message || 'Document quarantined by security gate.',
           updated_at: new Date().toISOString(),
         }).eq('id', doc.id).eq('client_id', doc.client_id);
+        if (stateError) throw stateError;
         return res.status(422).json({
           success: false,
           code: workerResult.error?.code || 'QUARANTINED',
@@ -806,11 +807,12 @@ router.post('/process', async (req, res) => {
       }
 
       if (workerDisposition === 'awaiting_password') {
-        await supabase.from('documents_metadata').update({
+        const { error: stateError } = await supabase.from('documents_metadata').update({
           extraction_status: 'awaiting_password',
           pipeline_state: 'AWAITING_PASSWORD',
           updated_at: new Date().toISOString(),
         }).eq('id', doc.id).eq('client_id', doc.client_id);
+        if (stateError) throw stateError;
         return res.status(409).json({
           success: false,
           code: 'AWAITING_PASSWORD',
