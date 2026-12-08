@@ -1,0 +1,45 @@
+name: Backend worker image
+
+on:
+  push:
+    paths:
+      - 'services/backend/**'
+      - 'packages/extraction-contracts/**'
+      - '.github/workflows/backend-worker.yml'
+  pull_request:
+    paths:
+      - 'services/backend/**'
+      - 'packages/extraction-contracts/**'
+      - '.github/workflows/backend-worker.yml'
+
+jobs:
+  docker-worker:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build backend image
+        run: docker build --file services/backend/Dockerfile --tag orvexa-backend:${{ github.sha }} .
+
+      - name: Start backend for readiness smoke test
+        run: |
+          docker run --detach --name orvexa-backend-smoke \
+            --env NODE_ENV=production \
+            --publish 5000:5000 \
+            orvexa-backend:${{ github.sha }}
+
+      - name: Verify extraction worker readiness
+        run: |
+          for attempt in {1..30}; do
+            if curl --fail --silent --show-error http://127.0.0.1:5000/api/v1/health/ready; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs orvexa-backend-smoke
+          exit 1
+
+      - name: Remove smoke-test container
+        if: always()
+        run: docker rm --force orvexa-backend-smoke
