@@ -763,7 +763,7 @@ router.post('/process', async (req, res) => {
     }
     extractionClaimed = true;
     const { error: categoryError } = await supabase.from('documents_metadata')
-      .update({ category: docCategory })
+      .update({ category: docCategory, extraction_error: null })
       .eq('id', doc.id)
       .eq('client_id', doc.client_id);
     if (categoryError) throw categoryError;
@@ -1031,6 +1031,7 @@ router.post('/process', async (req, res) => {
           .update({
             extraction_status: 'extraction_failed',
             pipeline_state: 'FAILED_RETRYABLE',
+            extraction_error: typeof err.message === 'string' ? err.message.slice(0, 2000) : 'Extraction failed.',
             updated_at: new Date().toISOString(),
           })
           .eq('id', ownedDocument.id)

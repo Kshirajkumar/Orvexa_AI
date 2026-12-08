@@ -61,3 +61,10 @@ test('extraction route checks persisted quarantine/password state updates', () =
   assert.match(source, /workerDisposition === 'awaiting_password'[\s\S]*const \{ error: stateError \}/);
   assert.match(source, /if \(stateError\) throw stateError;/);
 });
+
+test('extraction route clears stale errors on retry and persists retryable failures', () => {
+  const routePath = path.join(__dirname, '..', 'routes', 'extraction.js');
+  const source = fs.readFileSync(routePath, 'utf8');
+  assert.match(source, /\.update\(\{ category: docCategory, extraction_error: null \}\)/);
+  assert.match(source, /pipeline_state: 'FAILED_RETRYABLE',[\s\S]*extraction_error: typeof err\.message === 'string' \? err\.message\.slice\(0, 2000\)/);
+});
