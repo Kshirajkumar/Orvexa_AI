@@ -80,7 +80,7 @@ const CATEGORIES = [
   ['General', 'Other document'],
 ];
 
-const ALLOWED_EXTENSIONS = new Set(['pdf', 'png', 'jpg', 'jpeg', 'webp', 'json', 'csv', 'xls', 'xlsx']);
+const ALLOWED_EXTENSIONS = new Set(['pdf', 'png', 'jpg', 'jpeg', 'webp', 'json', 'csv', 'xls', 'xlsx', 'docx', 'txt']);
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const EXTRACTION_TIMEOUT_MS = 150_000;
 const MAX_EXTRACTION_RETRIES = 3;
@@ -93,6 +93,8 @@ const MIME_TO_EXTENSION: Record<string, string> = {
   'text/csv': '.csv',
   'application/vnd.ms-excel': '.xls',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'text/plain': '.txt',
 };
 
 function isRetryableExtractionError(error: unknown): boolean {
@@ -894,7 +896,6 @@ export function ExtractPage() {
           }
 
           updateQueueItem(nextItem.id, { status: 'saving', progress: 92 });
-          await new Promise((resolve) => window.setTimeout(resolve, 350));
 
           const extractedData = result.data?.extracted_data;
           if (!extractedData || typeof extractedData !== 'object' || Array.isArray(extractedData)) {

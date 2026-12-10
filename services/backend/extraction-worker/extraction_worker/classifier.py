@@ -41,9 +41,13 @@ def is_garbled_text(text: str) -> bool:
 
 
 def _detect_aadhaar_card(lowered_text: str, lowered_name: str) -> bool:
-    if "aadhaar" in lowered_name or "aadhar" in lowered_name:
+    if _has_word(lowered_name, "aadhaar") or _has_word(lowered_name, "aadhar"):
         return True
     return any(kw in lowered_text for kw in AADHAAR_DOC_KEYWORDS)
+
+
+def _has_word(text: str, word: str) -> bool:
+    return re.search(rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])", text) is not None
 
 
 def classify_document(
@@ -83,9 +87,11 @@ def classify_document(
                 reasons=["Invalid JSON syntax."],
             )
         keys_str = json.dumps(list(parsed.keys()) if isinstance(parsed, dict) else []).lower()
-        if "tis" in lowered_name or "taxpayerinformationsummary" in keys_str:
+        if _has_word(lowered_name, "tis") or "taxpayerinformationsummary" in keys_str:
             doc_type, conf = "tis_json", 0.98
-        elif "ais" in lowered_name or any(k in keys_str for k in ("ais", "tdstcsdetails", "sft", "partb")):
+        elif _has_word(lowered_name, "ais") or any(
+            _has_word(keys_str, k) or k in keys_str for k in ("ais", "tdstcsdetails", "sft", "partb")
+        ):
             doc_type, conf = "ais_json", 0.98
         else:
             doc_type, conf = "general", 0.6
@@ -98,21 +104,32 @@ def classify_document(
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     ):
         hint_text = f"{lowered_name} {lowered_text}"
-        if any(k in hint_text for k in ("capital gain", "stcg", "ltcg", "zerodha", "groww", "broker", "pnl")):
+        if any(_has_word(hint_text, k) for k in ("capital gain", "stcg", "ltcg", "zerodha", "groww", "broker", "pnl")):
             doc_type, conf = "broker_capital_gains", 0.9
-        elif any(k in hint_text for k in ("bank", "opening balance", "closing balance", "ifsc", "debit", "credit")):
+        elif any(_has_word(hint_text, k) for k in ("bank", "opening balance", "closing balance", "ifsc", "debit", "credit")):
             doc_type, conf = "bank_statement", 0.9
         else:
             doc_type, conf = "general", 0.5
         return _finalize(doc_type, conf, "tier0_structured", declared_doc_type, garbled, ["Tabular MIME matched."])
 
+    # Tier 0 Document: DOCX / TXT
+    if mime in (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "text/plain",
+    ):
+        if "notice" in lowered_text or "section 143" in lowered_text or "section 148" in lowered_text:
+            doc_type, conf = "notice", 0.82
+        else:
+            doc_type, conf = (declared_doc_type or "general"), 0.5
+        return _finalize(doc_type, conf, "tier0_document", declared_doc_type, garbled, ["Document text MIME matched."])
+
     # Tier 2: Images (always OCR)
     if mime.startswith("image/"):
-        if "salary" in lowered_name or "payslip" in lowered_name:
+        if _has_word(lowered_name, "salary") or _has_word(lowered_name, "payslip"):
             doc_type, conf = "salary_slip", 0.7
-        elif "rent" in lowered_name:
+        elif _has_word(lowered_name, "rent"):
             doc_type, conf = "rent_receipt", 0.7
-        elif "form16" in lowered_name or "form_16" in lowered_name:
+        elif _has_word(lowered_name, "form16") or _has_word(lowered_name, "form_16"):
             doc_type, conf = "form16_part_b", 0.7
         else:
             doc_type, conf = "general", 0.35
@@ -132,10 +149,10 @@ def classify_document(
                 force_review=True,
             )
 
-        if "form no. 16" in lowered_text or "form 16" in lowered_text or "certificate under section 203" in lowered_text:
-            doc_type = "form16_part_a" if "part a" in lowered_text and "part b" not in lowered_text else "form16_part_b"
+        if _has_word(lowered_text, "form no. 16") or _has_word(lowered_text, "form 16") or "certificate under section 203" in lowered_text:
+            doc_type = "form16_part_a" if _has_word(lowered_text, "part a") and not _has_word(lowered_text, "part b") else "form16_part_b"
             return _finalize(doc_type, 0.95, "tier1_digital_pdf", declared_doc_type, garbled, ["Form 16 keywords matched."])
-        if "consolidated account statement" in lowered_text or "cams" in lowered_text or "kfintech" in lowered_text:
+        if "consolidated account statement" in lowered_text or _has_word(lowered_text, "cams") or _has_word(lowered_text, "kfintech"):
             return _finalize("mutual_fund_cas", 0.93, "tier1_digital_pdf", declared_doc_type, garbled, ["MF CAS keywords matched."])
         if any(k in lowered_text for k in ("opening balance", "closing balance", "statement of account")):
             return _finalize("bank_statement", 0.9, "tier1_digital_pdf", declared_doc_type, garbled, ["Bank statement keywords matched."])

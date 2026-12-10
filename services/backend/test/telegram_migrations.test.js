@@ -80,7 +80,7 @@ test('storage migration replaces the sync RPC with the portal-only result shape'
 });
 
 test('document sync repair returns portal documents only', () => {
-  const sql = fs.readFileSync(path.join(migrationDirectory, 'fix_telegram_document_sync_queue.sql'), 'utf8');
+  const sql = fs.readFileSync(path.join(migrationDirectory, 'archive', 'fix_telegram_document_sync_queue.sql'), 'utf8');
   const dropIndex = sql.indexOf('DROP FUNCTION IF EXISTS public.list_pending_document_sync(UUID, UUID, INTEGER);');
   const createIndex = sql.indexOf('CREATE FUNCTION public.list_pending_document_sync(', dropIndex);
 
@@ -101,7 +101,7 @@ test('cloud document migration secures the shared bucket and removes desktop syn
 });
 
 test('Telegram file-transfer cleanup preserves message history while removing document links', () => {
-  const sql = fs.readFileSync(path.join(migrationDirectory, 'decommission_telegram_file_transfer.sql'), 'utf8');
+  const sql = fs.readFileSync(path.join(migrationDirectory, 'archive', 'decommission_telegram_file_transfer.sql'), 'utf8');
   assert.match(sql, /UPDATE public\.telegram_messages/);
   assert.match(sql, /DROP COLUMN IF EXISTS telegram_file_id/);
   assert.match(sql, /DROP COLUMN IF EXISTS attachment_download_status/);

@@ -120,7 +120,7 @@ test('Gemini extraction delegates timeout cleanup to the shared provider helper'
 });
 
 test('unsupported MIME types are rejected before a durable extraction run starts', () => {
-  const processRoute = routeSource.indexOf("router.post('/process'");
+  const processRoute = routeSource.indexOf('async function processExtractionRequest');
   const mimeCheck = routeSource.indexOf('ALLOWED_EXTRACTION_MIMES', processRoute);
   const runStart = routeSource.indexOf('extractionRunId = await startExtractionRun', processRoute);
   assert.ok(mimeCheck >= 0 && mimeCheck < runStart);
@@ -142,6 +142,13 @@ test('extraction uses an atomic owner-scoped claim with stale-lease recovery', (
   assert.match(runtimeHardeningSql, /d\.updated_at <= now\(\) - make_interval/);
   assert.match(runtimeHardeningSql, /GRANT EXECUTE ON FUNCTION public\.claim_document_extraction[\s\S]*TO service_role/);
   assert.doesNotMatch(runtimeHardeningSql, /GRANT EXECUTE ON FUNCTION public\.claim_document_extraction[\s\S]*TO authenticated/);
+});
+
+test('async extraction uses the durable queue and exposes owner-scoped job status', () => {
+  assert.match(routeSource, /EXTRACTION_ASYNC_ENABLED/);
+  assert.match(routeSource, /enqueueExtractionJob/);
+  assert.match(routeSource, /router\.get\('\/jobs\/:jobId'/);
+  assert.match(routeSource, /\.eq\('firm_id', req\.user\.id\)/);
 });
 
 test('production document reads fail closed and extraction costs are never presented as known without rates', () => {
@@ -170,7 +177,7 @@ test('deterministic and provider outputs receive category completeness checks', 
   assert.match(routeSource, /getExtractionProfileCoverage\(mapped\.extractedData, docCategory\)/);
   assert.match(routeSource, /REQUIRED_FIELDS_MISSING/);
   const engineSource = fs.readFileSync(path.join(__dirname, '..', 'lib', 'extractionEngine.js'), 'utf8');
-  assert.match(engineSource, /getExtractionProfileCoverage\(extractedData, docCategory\)/);
+  assert.match(engineSource, /getExtractionProfileCoverage\((?:extractedData|finalData), docCategory\)/);
   assert.match(engineSource, /REQUIRED_FIELDS_MISSING/);
 });
 

@@ -75,10 +75,13 @@ router.get('/', async (req, res) => {
   }
 });
 
+const { requireUuidParams, isValidUuid } = require('../middleware/validateUuid');
+
 // GET /api/v1/deadlines/upcoming — Tasks due in next N days
 router.get('/upcoming', async (req, res) => {
   try {
-    const days = parseInt(req.query.days) || 15;
+    const parsedDays = Number.parseInt(String(req.query.days ?? '15'), 10);
+    const days = Number.isFinite(parsedDays) ? Math.min(3650, Math.max(1, parsedDays)) : 15;
     const cutoffDate = new Date();
     cutoffDate.setDate(cutoffDate.getDate() + days);
     const cutoffStr = cutoffDate.toISOString().split('T')[0];
@@ -106,8 +109,8 @@ router.get('/upcoming', async (req, res) => {
 router.post('/', async (req, res) => {
   try {
     const { client_id, client_name, form_type, due_date, assigned_to, notes } = req.body;
-    if (!client_id || !form_type || !due_date) {
-      return res.status(400).json({ success: false, message: 'client_id, form_type, and due_date are required' });
+    if (!isValidUuid(client_id) || typeof form_type !== 'string' || !form_type.trim() || typeof due_date !== 'string' || !due_date.trim()) {
+      return res.status(400).json({ success: false, message: 'Valid client_id, form_type, and due_date are required.' });
     }
 
     if (isConnected) {
@@ -129,12 +132,13 @@ router.post('/', async (req, res) => {
     fallbackTasks.push(newTask);
     res.status(201).json({ success: true, source: 'demo', data: newTask });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    console.error('[Deadlines] POST / error:', err.message);
+    res.status(500).json({ success: false, message: 'Could not create compliance task.' });
   }
 });
 
 // PATCH /api/v1/deadlines/:id — Update progress/status of a task
-router.patch('/:id', async (req, res) => {
+router.patch('/:id', requireUuidParams('id'), async (req, res) => {
   try {
     let updates;
     try {
@@ -146,8 +150,9 @@ router.patch('/:id', async (req, res) => {
     if (isConnected) {
       const ownedClientIds = await getOwnedClientIds(req.user.id);
       const { data, error } = await supabase
-        .from('compliance_tasks').update(updates).eq('id', req.params.id).in('client_id', ownedClientIds.length ? ownedClientIds : ['00000000-0000-0000-0000-000000000000']).select().single();
+        .from('compliance_tasks').update(updates).eq('id', req.params.id).in('client_id', ownedClientIds.length ? ownedClientIds : ['00000000-0000-0000-0000-000000000000']).select().maybeSingle();
       if (error) throw error;
+      if (!data) return res.status(404).json({ success: false, message: 'Task not found.' });
       return res.json({ success: true, source: 'supabase', data });
     }
     const idx = fallbackTasks.findIndex(t => t.id === req.params.id);
@@ -155,7 +160,8 @@ router.patch('/:id', async (req, res) => {
     fallbackTasks[idx] = { ...fallbackTasks[idx], ...updates };
     res.json({ success: true, source: 'demo', data: fallbackTasks[idx] });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    console.error('[Deadlines] PATCH /:id error:', err.message);
+    res.status(500).json({ success: false, message: 'Could not update compliance task.' });
   }
 });
 

@@ -127,9 +127,9 @@ router.get('/webhook', (req, res) => {
   const token = req.query['hub.verify_token'];
   const challenge = req.query['hub.challenge'];
 
-  if (mode === 'subscribe' && token === WA_VERIFY_TOKEN) {
+  if (mode === 'subscribe' && token === WA_VERIFY_TOKEN && typeof challenge === 'string') {
     console.log('[WhatsApp] ✅ Webhook verified by Meta');
-    return res.status(200).send(challenge);
+    return res.type('text/plain').status(200).send(challenge);
   }
   console.warn('[WhatsApp] ❌ Webhook verification failed');
   res.status(403).json({ error: 'Verification failed' });
@@ -360,12 +360,17 @@ async function sendWhatsAppMessage(toPhone, text) {
     throw error;
   }
   try {
+    const { fetchWithRetry } = require('../lib/providerRequest');
     const graphVersion = process.env.WHATSAPP_GRAPH_API_VERSION || 'v22.0';
-    const response = await fetch(`https://graph.facebook.com/${graphVersion}/${encodeURIComponent(WA_PHONE_NUMBER_ID)}/messages`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${WA_ACCESS_TOKEN}` },
-      body: JSON.stringify({ messaging_product: 'whatsapp', to: toPhone, type: 'text', text: { body: text } })
-    });
+    const response = await fetchWithRetry(
+      `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(WA_PHONE_NUMBER_ID)}/messages`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${WA_ACCESS_TOKEN}` },
+        body: JSON.stringify({ messaging_product: 'whatsapp', to: toPhone, type: 'text', text: { body: text } })
+      },
+      { timeoutMs: 15_000 }
+    );
     if (!response.ok) {
       const error = new Error(`WhatsApp rejected the message (HTTP ${response.status}).`);
       error.status = 502;

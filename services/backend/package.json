@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node index.js",
     "dev": "node --watch index.js",
+    "extraction:doctor": "node scripts/extraction-doctor.js",
     "migrate:storage": "node db/migrate_local_vault_documents.js",
     "migrate:client-deletion": "node db/apply_client_deletion_migration.js",
     "migrate:telegram": "node db/apply_telegram_migration.js",

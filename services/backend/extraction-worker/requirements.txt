@@ -1,8 +1,10 @@
-# Pure file-extraction worker dependencies.
-# Native Tesseract OCR must also be installed on the host and available on PATH.
+# Unified ORVEXA extraction worker dependencies (PaddleOCR + Rust core).
 jsonschema>=4.23.0,<5
 pdfplumber>=0.11.4,<0.12
 pypdfium2>=4.30,<5
 openpyxl>=3.1.5,<4
-Pillow>=10.4,<13
-pytesseract>=0.3.13,<0.4
+Pillow>=10.4,<14
+python-docx>=1.1,<2
+maturin>=1.7,<2
+paddlepaddle==3.2.0
+paddleocr[doc-parser]==3.8.0

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const {
   buildIsolatedWorkerEnv,
   canonicalResultToExtractionPayload,
+  mapCategoryToDocType,
   normalizeWorkerExecutionError,
   resolvePythonBinary,
   runPythonExtractionWorker,
@@ -124,6 +125,26 @@ test('worker fields are adapted into supported Form 16 and bank statement contra
     records: [{ field: 'rows', value: [{ Date: '2025-04-01', Amount: 100 }], source: { page: null, text: '2 rows' } }],
   }, 'BankStatement');
   assert.deepEqual(bank.extractedData.transactions, [{ Date: '2025-04-01', Amount: 100 }]);
+});
+
+test('bridge preserves every supported extraction category for the worker', () => {
+  assert.equal(mapCategoryToDocType('GST'), 'gst_invoice');
+  assert.equal(mapCategoryToDocType('SalarySlip'), 'salary_slip');
+  assert.equal(mapCategoryToDocType('InterestCertificate'), 'interest_certificate');
+  assert.equal(mapCategoryToDocType('BrokerCapitalGains'), 'broker_capital_gains');
+  assert.equal(mapCategoryToDocType('MutualFundCAS'), 'mutual_fund_cas');
+});
+
+test('repeated deterministic fields become conflicts instead of last-write-wins', () => {
+  const mapped = canonicalResultToExtractionPayload({
+    records: [
+      { field: 'closing_balance', value: 482310.55, source: { page: 1, text: 'Closing Balance 482,310.55' } },
+      { field: 'closing_balance', value: 12000, source: { page: 5, text: 'Closing Balance 12,000' } },
+    ],
+  }, 'BankStatement');
+  assert.equal(mapped.extractedData.closing_balance, undefined);
+  assert.equal(mapped.fieldCandidates.closing_balance.length, 2);
+  assert.equal(mapped.reviewWarnings[0].code, 'FIELD_CONFLICT');
 });
 
 test('Node -> Python bridge quarantines disguised executable renamed to .pdf', async () => {

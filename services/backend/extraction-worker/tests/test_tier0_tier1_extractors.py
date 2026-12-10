@@ -155,6 +155,27 @@ class Tier0Tier1Tests(unittest.TestCase):
                 pdf_opener=locked_opener,
             )
 
+    def test_digital_pdf_amount_capture_does_not_join_adjacent_numbers(self) -> None:
+        class AdjacentAmountPage(_FakePdfPage):
+            def extract_text(self):
+                return "Gross Salary: 5,00,000 50,000"
+
+        class AdjacentAmountDoc(_FakePdfDoc):
+            pages = [AdjacentAmountPage()]
+
+        records, _ = extract_digital_pdf(
+            b"%PDF-1.7",
+            doc_id="doc_amount",
+            client_id="cli_1",
+            firm_id="firm_1",
+            fy="2025-26",
+            ay="2026-27",
+            doc_type="form16_part_b",
+            pdf_opener=lambda _d, _p: AdjacentAmountDoc(),
+        )
+        salary = next(record for record in records if record.field == "gross_salary")
+        self.assertEqual(salary.value, 500000.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -60,6 +60,22 @@ test('preserves provider page and quote evidence on canonical fields', () => {
   assert.equal(envelope.fields.invoice_number.raw_text, 'Invoice No: INV-1');
 });
 
+test('persists deterministic and provider candidate sets for review', () => {
+  const envelope = buildExtractionEnvelope({
+    data: { invoice_number: 'INV-1' },
+    category: 'GST',
+    documentId: 'doc-1',
+    fieldCandidates: {
+      invoice_number: [
+        { value: 'INV-1', method: 'deterministic_worker' },
+        { value: 'INV-2', method: 'ai_provider' },
+      ],
+    },
+  });
+  assert.equal(envelope.candidate_sets.invoice_number.length, 2);
+  assert.equal(envelope.candidate_sets.invoice_number[1].value, 'INV-2');
+});
+
 test('preserves an explicit zero provider score', () => {
   const envelope = buildExtractionEnvelope({
     data: { invoice_number: 'INV-1' },

@@ -6,6 +6,7 @@ import re
 from typing import Optional
 
 CURRENCY_PREFIX_PATTERN = re.compile(r"(?:₹|rs\.?|inr)\s*", re.IGNORECASE)
+UNICODE_CURRENCY_PREFIX_PATTERN = re.compile(r"(?:\u20b9|\u00e2\u201a\u00b9|rs\.?|inr)[ \t]*", re.IGNORECASE)
 PAREN_NEG_PATTERN = re.compile(r"^\(\s*([^)]+?)\s*\)$")
 CR_DR_PATTERN = re.compile(r"^(.+?)\s*\b(CR|DR)\b\.?$", re.IGNORECASE)
 NUMBER_BODY_PATTERN = re.compile(r"^[+-]?\d[\d,]*(?:\.\d+)?$")
@@ -40,7 +41,7 @@ def normalize_indian_amount(raw: str, *, dr_is_negative: bool = True) -> Normali
     if not text:
         return NormalizedAmount(None, text, False, "Empty amount")
 
-    cleaned = CURRENCY_PREFIX_PATTERN.sub("", text).strip()
+    cleaned = UNICODE_CURRENCY_PREFIX_PATTERN.sub("", text).strip()
     sign = 1.0
 
     paren_match = PAREN_NEG_PATTERN.match(cleaned)

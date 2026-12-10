@@ -2,7 +2,7 @@ const crypto = require('node:crypto');
 const { supabase, isConnected } = require('../db/supabase');
 const { isClientAccount } = require('../lib/accountRoles');
 
-const AUTH_CACHE_TTL_MS = 45_000;
+const AUTH_CACHE_TTL_MS = 5_000;
 const AUTH_CACHE_MAX_ENTRIES = 2_000;
 const authTokenCache = new Map();
 
@@ -95,7 +95,13 @@ async function requireAuth(req, res, next) {
 
   // Fallback to authoritative Supabase Auth verification on cache miss or cache error.
   if (!user) {
-    const { data, error } = await supabase.auth.getUser(token);
+    let authResult;
+    try {
+      authResult = await supabase.auth.getUser(token);
+    } catch {
+      return res.status(503).json({ success: false, message: 'Authentication verification failed. Please retry.' });
+    }
+    const { data, error } = authResult || {};
     if (error || !data?.user) {
       return res.status(401).json({ success: false, message: 'Session is invalid or has expired.' });
     }

@@ -500,12 +500,6 @@ export function AuthPage() {
         setTimeout(() => {
           dispatch({ type: 'LOGIN', user: res.user!, token: res.token!, refreshToken: res.refreshToken });
         }, 500);
-      } else if (res.accountNotFound) {
-        // The backend confirmed this email has no registered account.
-        setLoginAccountNotFound(true);
-        setErrorMessage(
-          `No account found for "${loginEmail.trim()}". You don't have an account yet — please sign up to get started.`
-        );
       } else {
         if (res.rateLimited && res.secondsLeft) {
           setLockoutSeconds(res.secondsLeft);

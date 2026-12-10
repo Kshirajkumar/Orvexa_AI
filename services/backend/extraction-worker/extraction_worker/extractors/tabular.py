@@ -2,6 +2,8 @@
 
 import codecs
 import csv
+from datetime import date, datetime
+from decimal import Decimal
 import io
 from typing import Any, Optional
 
@@ -12,6 +14,21 @@ from ..normalizer import normalize_indian_amount, normalize_indian_date
 CSV_ENGINE_VERSION = "python-csv@std"
 EXCEL_ENGINE_VERSION = "openpyxl@optional"
 TOTAL_ROW_MARKERS = frozenset({"total", "grand total", "sub total", "subtotal", "closing total"})
+
+
+def json_safe_value(value: Any) -> Any:
+    """Convert common Excel scalar values into stable JSON-compatible values."""
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, tuple):
+        return [json_safe_value(item) for item in value]
+    if isinstance(value, list):
+        return [json_safe_value(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): json_safe_value(item) for key, item in value.items()}
+    return value
 
 
 def decode_csv_bytes(data: bytes) -> str:
@@ -156,7 +173,15 @@ def extract_excel_records(
         if not val_rows:
             continue
 
-        headers = [str(cell or "").strip() for cell in val_rows[0]]
+        headers = []
+        header_counts: dict[str, int] = {}
+        for cell in val_rows[0]:
+            base = str(cell or "").strip()
+            if not base:
+                headers.append("")
+                continue
+            header_counts[base] = header_counts.get(base, 0) + 1
+            headers.append(base if header_counts[base] == 1 else f"{base}_{header_counts[base]}")
         for r_idx, row_vals in enumerate(val_rows[1:], start=2):
             frm_vals = frm_rows[r_idx - 1] if r_idx - 1 < len(frm_rows) else ()
             row_dict: dict[str, Any] = {"_sheet": sheet_name, "_row": r_idx}
@@ -167,7 +192,7 @@ def extract_excel_records(
                 frm = frm_vals[c_idx] if c_idx < len(frm_vals) else None
                 if isinstance(frm, str) and frm.startswith("=") and val is None:
                     uncached_formulas += 1
-                row_dict[header] = val
+                row_dict[header] = json_safe_value(val)
             if not any(v is not None and str(v).strip() for k, v in row_dict.items() if not k.startswith("_")):
                 continue
             if is_totals_row({k: v for k, v in row_dict.items() if not k.startswith("_")}):

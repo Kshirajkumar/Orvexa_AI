@@ -1,0 +1,146 @@
+"""Persistent warm HTTP/JSON extraction daemon for Node.js -> Python/PaddleOCR IPC.
+
+Loads PaddleOCR once in memory, enforces bounded concurrency, and runs in the same
+secret-free isolated environment as the CLI entrypoint.
+"""
+
+from __future__ import annotations
+
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import sys
+import threading
+from typing import Any
+
+from .cli import _json_default, _worker_error, run_extraction
+from .reconciler_cli import run_reconciliation
+
+MAX_CONCURRENCY = max(1, int(os.environ.get("ORVEXA_WORKER_CONCURRENCY", "2")))
+_SEMAPHORE = threading.Semaphore(MAX_CONCURRENCY)
+
+
+def check_readiness() -> dict[str, Any]:
+    missing: list[str] = []
+    for mod in ("paddle", "paddleocr", "paddlex", "pypdfium2", "pdfplumber", "docx"):
+        try:
+            __import__(mod)
+        except Exception as exc:
+            missing.append(f"{mod}: {exc}")
+    rust_loaded = False
+    try:
+        import orvexa_core_rs  # type: ignore
+        rust_loaded = hasattr(orvexa_core_rs, "run_security_gate")
+    except Exception:
+        rust_loaded = False
+    return {
+        "status": "ready" if not missing else "unavailable",
+        "rust_core": rust_loaded,
+        "missing": missing,
+    }
+
+
+class WorkerRequestHandler(BaseHTTPRequestHandler):
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        return
+
+    def _send_json(self, status_code: int, payload: dict[str, Any]) -> None:
+        body = json.dumps(payload, default=_json_default, ensure_ascii=False).encode("utf-8")
+        self.send_response(status_code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path == "/health":
+            info = check_readiness()
+            self._send_json(200 if info["status"] == "ready" else 503, info)
+            return
+        self._send_json(404, {"error": "not_found"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length <= 0 or length > 5 * 1024 * 1024:
+            self._send_json(400, {"error": "invalid_request_size"})
+            return
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            self._send_json(400, {"error": "invalid_json"})
+            return
+
+        if self.path == "/extract":
+            doc_id = str(payload.get("doc_id") or "")
+            client_id = str(payload.get("client_id") or "")
+            firm_id = str(payload.get("firm_id") or "")
+            fy = str(payload.get("fy") or "2025-26")
+            ay = str(payload.get("ay") or "2026-27")
+            doc_type = str(payload.get("doc_type") or "general")
+            input_path = Path(str(payload.get("input_path") or ""))
+            pdf_password = payload.get("pdf_password")
+
+            with _SEMAPHORE:
+                try:
+                    result = run_extraction(
+                        input_path,
+                        doc_id=doc_id,
+                        client_id=client_id,
+                        firm_id=firm_id,
+                        fy=fy,
+                        ay=ay,
+                        doc_type=doc_type,
+                        pdf_password=pdf_password,
+                    )
+                except Exception as exc:
+                    result = _worker_error(
+                        exc,
+                        doc_id=doc_id,
+                        client_id=client_id,
+                        firm_id=firm_id,
+                        fy=fy,
+                        ay=ay,
+                    )
+            self._send_json(200, result)
+            return
+
+        if self.path == "/reconcile":
+            input_path = Path(str(payload.get("input_path") or ""))
+            with _SEMAPHORE:
+                try:
+                    result = run_reconciliation(input_path)
+                    self._send_json(200, result)
+                except Exception as exc:
+                    self._send_json(500, {"error": str(exc)})
+            return
+
+        self._send_json(404, {"error": "not_found"})
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="ORVEXA persistent PaddleOCR worker daemon")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("ORVEXA_WORKER_PORT", "0")))
+    args = parser.parse_args(argv)
+
+    if os.environ.get("ORVEXA_PRELOAD_PADDLE", "false").lower() == "true":
+        from .extractors.paddle_ocr import _ENGINE_POOL
+        _ENGINE_POOL.get_ocr()
+
+    server = ThreadingHTTPServer((args.host, args.port), WorkerRequestHandler)
+    actual_port = server.server_address[1]
+    sys.stdout.write(json.dumps({"status": "ready", "host": args.host, "port": actual_port}) + "\n")
+    sys.stdout.flush()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

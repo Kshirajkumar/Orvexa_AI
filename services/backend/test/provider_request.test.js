@@ -44,3 +44,19 @@ test('provider request timeouts are classified after the configured attempts', a
   );
   assert.equal(calls, 2);
 });
+
+test('provider POST requests are not retried without an idempotency key', async () => {
+  let calls = 0;
+  const response = await fetchWithRetry('https://provider.test', {
+    method: 'POST',
+    body: '{}',
+  }, {
+    fetchImpl: async () => {
+      calls += 1;
+      return new Response('busy', { status: 503 });
+    },
+    retryDelayMs: 0,
+  });
+  assert.equal(response.status, 503);
+  assert.equal(calls, 1);
+});

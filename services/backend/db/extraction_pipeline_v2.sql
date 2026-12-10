@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS public.extraction_jobs (
   firm_id UUID NOT NULL,
   client_id UUID NOT NULL,
   document_id UUID NOT NULL REFERENCES public.documents_metadata(id) ON DELETE CASCADE,
+  assessment_year TEXT,
   doc_sha256 TEXT NOT NULL,
   pipeline_version TEXT NOT NULL,
   stage TEXT NOT NULL CHECK (stage IN ('INTAKE', 'CLASSIFY', 'EXTRACT', 'VALIDATE')),
@@ -68,6 +69,9 @@ CREATE INDEX IF NOT EXISTS idx_extraction_jobs_claimable
   ON public.extraction_jobs (status, lock_expires_at, created_at)
   WHERE status IN ('queued', 'failed_retryable', 'claimed');
 
+ALTER TABLE public.extraction_jobs
+  ADD COLUMN IF NOT EXISTS assessment_year TEXT;
+
 CREATE TABLE IF NOT EXISTS public.reconciliation_jobs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   firm_id UUID NOT NULL,
@@ -86,6 +90,71 @@ CREATE TABLE IF NOT EXISTS public.reconciliation_jobs (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (firm_id, client_id, fy)
 );
+
+CREATE TABLE IF NOT EXISTS public.reconciliation_results (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  firm_id UUID NOT NULL,
+  client_id UUID NOT NULL,
+  fy TEXT NOT NULL,
+  findings JSONB NOT NULL DEFAULT '[]'::jsonb,
+  finding_count INTEGER NOT NULL DEFAULT 0 CHECK (finding_count >= 0),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (firm_id, client_id, fy)
+);
+
+CREATE OR REPLACE FUNCTION public.claim_reconciliation_job(
+  p_firm_id UUID,
+  p_client_id UUID,
+  p_fy TEXT,
+  p_worker_id TEXT,
+  p_lease_seconds INTEGER DEFAULT 300
+)
+RETURNS public.reconciliation_jobs
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  existing_job public.reconciliation_jobs%ROWTYPE;
+  claimed_job public.reconciliation_jobs%ROWTYPE;
+BEGIN
+  IF p_lease_seconds IS NULL OR p_lease_seconds < 30 OR p_lease_seconds > 3600 THEN
+    RAISE EXCEPTION 'The reconciliation lease duration is invalid.' USING ERRCODE = '22023';
+  END IF;
+
+  INSERT INTO public.reconciliation_jobs (firm_id, client_id, fy, status)
+  VALUES (p_firm_id, p_client_id, p_fy, 'queued')
+  ON CONFLICT (firm_id, client_id, fy) DO NOTHING;
+
+  SELECT * INTO existing_job
+  FROM public.reconciliation_jobs
+  WHERE firm_id = p_firm_id AND client_id = p_client_id AND fy = p_fy
+  FOR UPDATE;
+
+  IF NOT FOUND OR existing_job.retry_count >= existing_job.max_retries
+    OR (existing_job.status NOT IN ('queued', 'failed', 'claimed'))
+    OR (existing_job.status = 'claimed' AND existing_job.lock_expires_at >= now()) THEN
+    RETURN NULL;
+  END IF;
+
+  UPDATE public.reconciliation_jobs
+  SET status = 'claimed',
+      worker_id = p_worker_id,
+      locked_at = now(),
+      lock_expires_at = now() + make_interval(secs => GREATEST(30, p_lease_seconds)),
+      retry_count = CASE
+        WHEN existing_job.status = 'claimed' THEN existing_job.retry_count + 1
+        ELSE existing_job.retry_count
+      END,
+      attempt_id = attempt_id + 1,
+      updated_at = now()
+  WHERE id = existing_job.id
+  RETURNING * INTO claimed_job;
+
+  RETURN claimed_job;
+END;
+$$;
 
 -- Ephemeral PDF password storage (encrypted in Vault; cleaned up by cleanup_expired_document_passwords)
 CREATE TABLE IF NOT EXISTS public.document_password_secrets (
@@ -267,15 +336,20 @@ $$;
 ALTER TABLE public.document_state_transitions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.extraction_jobs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.reconciliation_jobs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.reconciliation_results ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.document_password_secrets ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE public.document_state_transitions FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.extraction_jobs FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.reconciliation_jobs FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.reconciliation_results FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.document_password_secrets FROM PUBLIC, anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.claim_extraction_job(TEXT, INTEGER) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.claim_extraction_job(TEXT, INTEGER) TO service_role;
+
+REVOKE ALL ON FUNCTION public.claim_reconciliation_job(UUID, UUID, TEXT, TEXT, INTEGER) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.claim_reconciliation_job(UUID, UUID, TEXT, TEXT, INTEGER) TO service_role;
 
 REVOKE ALL ON FUNCTION public.complete_extraction_job(UUID, BIGINT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.complete_extraction_job(UUID, BIGINT, TEXT, TEXT, TEXT, TEXT) TO service_role;

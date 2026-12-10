@@ -35,6 +35,9 @@ const { getExtractionProfileCoverage } = require('../lib/extractionProfiles');
 const { ORVEXA_EXTRACTION_SYSTEM_PROMPT } = require('../lib/systemPrompt');
 const { fetchWithRetry } = require('../lib/providerRequest');
 const { getWorkerDisposition, hasUsableExtractionData, getClassificationMismatch } = require('../lib/hybridExtraction');
+const { fuseExtractionCandidates } = require('../lib/extractionFusion');
+const { enqueueExtractionJob } = require('../lib/extractionQueue');
+const { consume: consumeRateLimit, RateLimiterUnavailableError } = require('../lib/rateLimiter');
 const {
   getExtractionAliases,
   mapExtractionFields,
@@ -424,6 +427,9 @@ router.delete('/review-sessions/:sessionId', async (req, res) => {
 });
 
 router.post('/local-provider-runs/:runId/fail', async (req, res) => {
+  if (!isConnected || !supabase) {
+    return res.status(503).json({ success: false, message: 'Cloud extraction is unavailable because the database is not connected.' });
+  }
   const { status } = req.body || {};
   if (!REVIEW_SESSION_UUID.test(req.params.runId)
     || !['failed', 'cancelled'].includes(status)) {
@@ -470,6 +476,52 @@ router.post('/local-provider-runs/:runId/fail', async (req, res) => {
   } catch (error) {
     console.error('[Extraction] Could not record local OpenRouter failure:', error.message);
     return res.status(503).json({ success: false, message: 'The local extraction attempt status could not be saved.' });
+  }
+});
+
+router.get('/jobs/:jobId', async (req, res) => {
+  if (!isConnected || !supabase) {
+    return res.status(503).json({ success: false, message: 'Extraction job status requires the cloud database.' });
+  }
+  if (!REVIEW_SESSION_UUID.test(req.params.jobId)) {
+    return res.status(400).json({ success: false, message: 'A valid extraction job ID is required.' });
+  }
+  try {
+    const { data, error } = await supabase.from('extraction_jobs')
+      .select('id, document_id, stage, status, attempt_id, retry_count, max_retries, dead_letter_reason, created_at, updated_at')
+      .eq('id', req.params.jobId)
+      .eq('firm_id', req.user.id)
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ success: false, message: 'Extraction job not found.' });
+    return res.json({ success: true, data });
+  } catch (error) {
+    console.error('[Extraction] Could not load extraction job status:', error.message);
+    return res.status(503).json({ success: false, message: 'Extraction job status is temporarily unavailable.' });
+  }
+});
+
+router.get('/reconciliation/:clientId', async (req, res) => {
+  if (!isConnected || !supabase) {
+    return res.status(503).json({ success: false, message: 'Reconciliation requires the cloud database.' });
+  }
+  const fy = typeof req.query.fy === 'string' ? req.query.fy : '';
+  if (!REVIEW_SESSION_UUID.test(req.params.clientId) || !/^\d{4}-\d{2}$/.test(fy)) {
+    return res.status(400).json({ success: false, message: 'A valid client ID and financial year are required.' });
+  }
+  try {
+    const { data, error } = await supabase.from('reconciliation_results')
+      .select('client_id, fy, findings, finding_count, updated_at')
+      .eq('client_id', req.params.clientId)
+      .eq('firm_id', req.user.id)
+      .eq('fy', fy)
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ success: false, message: 'No reconciliation result is available yet.' });
+    return res.json({ success: true, data });
+  } catch (error) {
+    console.error('[Extraction] Could not load reconciliation result:', error.message);
+    return res.status(503).json({ success: false, message: 'Reconciliation results are temporarily unavailable.' });
   }
 });
 
@@ -540,9 +592,54 @@ router.post('/local-provider-result', async (req, res) => {
 
     const fieldAliases = await getExtractionAliases(req.user.id, category, supabase);
     const parsed = parseAndValidateExtractionOutput(rawText, category, fieldAliases);
-    const coverage = getExtractionProfileCoverage(parsed.extractedData, category);
+    const { data: deterministicVersion, error: deterministicVersionError } = await supabase
+      .from('extraction_versions')
+      .select('data, version_number')
+      .eq('document_id', document.id)
+      .eq('version_kind', 'deterministic')
+      .order('version_number', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (deterministicVersionError) throw deterministicVersionError;
+
+    const deterministicEnvelope = deterministicVersion?.data || null;
+    const deterministicData = deterministicEnvelope?.source_data
+      && typeof deterministicEnvelope.source_data === 'object'
+      ? deterministicEnvelope.source_data
+      : {};
+    const deterministicEvidence = {};
+    const deterministicConfidence = {};
+    for (const [field, fieldValue] of Object.entries(deterministicEnvelope?.fields || {})) {
+      if (fieldValue && (fieldValue.page || fieldValue.raw_text)) {
+        deterministicEvidence[field] = {
+          page: fieldValue.page,
+          quote: fieldValue.raw_text,
+        };
+      }
+      if (fieldValue?.confidence !== null && fieldValue?.confidence !== undefined) {
+        deterministicConfidence[field] = fieldValue.confidence;
+      }
+    }
+    const blockedFields = new Set(
+      (deterministicEnvelope?.warnings || [])
+        .filter(warning => warning?.code === 'FIELD_CONFLICT' && typeof warning.path === 'string')
+        .map(warning => warning.path),
+    );
+    const fused = fuseExtractionCandidates({
+      deterministicData,
+      deterministicEvidence,
+      deterministicConfidence,
+      providerData: parsed.extractedData,
+      providerEvidence: parsed.fieldEvidence,
+      providerConfidence: parsed.fieldConfidence,
+      blockedFields,
+    });
+    const finalData = validateExtractionData(fused.extractedData, category);
+    const coverage = getExtractionProfileCoverage(finalData, category);
     const validationWarnings = [
-      ...validateExtractedDataQuality(parsed.extractedData, category),
+      ...(deterministicEnvelope?.warnings || []),
+      ...fused.reviewWarnings,
+      ...validateExtractedDataQuality(finalData, category),
       ...(coverage.complete ? [] : [{
         code: 'REQUIRED_FIELDS_MISSING',
         message: `The ${category} extraction profile is incomplete. Missing one field from each group: ${coverage.missingGroups.map(group => group.join(' or ')).join('; ')}.`,
@@ -552,15 +649,16 @@ router.post('/local-provider-result', async (req, res) => {
     const versionResult = await saveExtractionVersion({
       userId: req.user.id,
       document,
-      data: parsed.extractedData,
+      data: finalData,
       category,
       versionKind: document.current_extraction_version ? 'ai_rerun' : 'ai',
       providerScore: parsed.providerPayload?.model_overall_confidence
         ?? parsed.providerPayload?.accuracy_score
         ?? parsed.providerPayload?.confidence_score,
       providerRaw: parsed.providerPayload,
-      fieldConfidence: parsed.fieldConfidence,
-      fieldEvidence: parsed.fieldEvidence,
+      fieldConfidence: fused.fieldConfidence,
+      fieldEvidence: fused.fieldEvidence,
+      fieldCandidates: fused.fieldCandidates,
       fieldSourceLabels: parsed.fieldSourceLabels,
       aliasMappings: parsed.aliasMappings,
       confidenceSource: 'openrouter_local',
@@ -573,7 +671,7 @@ router.post('/local-provider-result', async (req, res) => {
         status: 'Extracted',
         extraction_status: 'needs_review',
         pipeline_state: 'NEEDS_REVIEW',
-        extracted_data: parsed.extractedData,
+        extracted_data: finalData,
         category,
         confidence_score: versionResult.envelope?.overall_score?.review_score
           ?? versionResult.envelope?.overall_score?.computed_score
@@ -642,7 +740,7 @@ router.post('/local-provider-result', async (req, res) => {
  * Read private source → Run deterministic extraction → Use selected AI fallback if needed
  * Body: { documentId, category? }
  */
-router.post('/process', async (req, res) => {
+async function processExtractionRequest(req, res) {
   const startTime = Date.now();
   const {
     documentId,
@@ -654,6 +752,19 @@ router.post('/process', async (req, res) => {
 
   if (typeof documentId !== 'string' || !REVIEW_SESSION_UUID.test(documentId)) {
     return res.status(400).json({ success: false, message: 'A valid documentId is required.' });
+  }
+  if (!req.internalQueueWorker && isConnected && supabase) {
+    try {
+      const rate = await consumeRateLimit(`extraction:process:user:${req.user.id}:minute`, 20, 60);
+      if (!rate.allowed) {
+        res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+        return res.status(429).json({ success: false, message: 'Too many extraction requests. Please wait a moment and retry.' });
+      }
+    } catch (rlErr) {
+      if (rlErr instanceof RateLimiterUnavailableError) {
+        return res.status(503).json({ success: false, code: rlErr.code, message: rlErr.message });
+      }
+    }
   }
   if (typeof preferLocalOpenRouter !== 'boolean'
     || (localOpenRouterModel !== undefined && (typeof localOpenRouterModel !== 'string'
@@ -744,12 +855,52 @@ router.post('/process', async (req, res) => {
       'text/csv',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'application/vnd.ms-excel',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'text/plain',
     ];
     if (!ALLOWED_EXTRACTION_MIMES.includes(mimeType)) {
-      return res.status(415).json({ success: false, message: 'Extraction supports PDF, PNG, JPEG, WEBP, JSON, CSV, and Excel documents.' });
+      return res.status(415).json({ success: false, message: 'Extraction supports PDF, PNG, JPEG, WEBP, JSON, CSV, Excel, DOCX, and TXT documents.' });
     }
     if (pdfPassword !== undefined && mimeType !== 'application/pdf') {
       return res.status(400).json({ success: false, message: 'A PDF password can only be used with a PDF document.' });
+    }
+
+    if (process.env.EXTRACTION_ASYNC_ENABLED === 'true'
+      && process.env.RUN_WORKERS !== 'false'
+      && !req.internalQueueWorker
+      && !preferLocalOpenRouter
+      && pdfPassword === undefined) {
+      const { error: queueCategoryError } = await supabase.from('documents_metadata')
+        .update({ category: docCategory, extraction_error: null, updated_at: new Date().toISOString() })
+        .eq('id', doc.id)
+        .eq('client_id', doc.client_id);
+      if (queueCategoryError) throw queueCategoryError;
+      const job = await enqueueExtractionJob({
+        firmId: req.user.id,
+        document: doc,
+        category: docCategory,
+      });
+      const { error: queuedStateError } = await supabase.from('documents_metadata')
+        .update({
+          category: docCategory,
+          extraction_status: 'queued',
+          pipeline_state: 'RECEIVED',
+          extraction_error: null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', doc.id)
+        .eq('client_id', doc.client_id);
+      if (queuedStateError) throw queuedStateError;
+      return res.status(202).json({
+        success: true,
+        code: 'EXTRACTION_QUEUED',
+        message: 'Extraction was queued safely and will continue in the background.',
+        data: {
+          jobId: job.id,
+          documentId: doc.id,
+          status: job.status,
+        },
+      });
     }
 
     const { data: claimedDocument, error: processingError } = await supabase.rpc('claim_document_extraction', {
@@ -762,6 +913,7 @@ router.post('/process', async (req, res) => {
       return res.status(409).json({ success: false, code: 'EXTRACTION_IN_PROGRESS', message: 'This document is already being extracted. Wait for the current run to finish before retrying.' });
     }
     extractionClaimed = true;
+    let deterministicHybridContext = null;
     const { error: categoryError } = await supabase.from('documents_metadata')
       .update({ category: docCategory, extraction_error: null })
       .eq('id', doc.id)
@@ -829,6 +981,12 @@ router.post('/process', async (req, res) => {
         mapped.extractedData = aliased.data;
         mapped.fieldConfidence = aliased.relatedFields.fieldConfidence || {};
         mapped.fieldEvidence = aliased.relatedFields.fieldEvidence || {};
+        deterministicHybridContext = {
+          data: mapped.extractedData,
+          evidence: mapped.fieldEvidence,
+          confidence: mapped.fieldConfidence,
+          warnings: mapped.reviewWarnings,
+        };
         if (hasUsableExtractionData(mapped.extractedData, docCategory)) {
           try {
             validateExtractionData(mapped.extractedData, docCategory);
@@ -846,6 +1004,43 @@ router.post('/process', async (req, res) => {
           }];
           const combinedWarnings = [...mapped.reviewWarnings, ...qualityWarnings, ...completenessWarnings];
           const geminiApproved = isGeminiDocumentProcessingApproved();
+          let deterministicVersionResult = null;
+          const deterministicFallbackRequired = !coverage.complete
+            && !pdfPassword
+            && (preferLocalOpenRouter || geminiApproved);
+          if (deterministicFallbackRequired) {
+            // Preserve the worker result before either provider handoff. A provider
+            // failure must never erase the last deterministic evidence available to
+            // the reviewer.
+            deterministicVersionResult = await saveExtractionVersion({
+              userId: req.user.id,
+              document: doc,
+              data: mapped.extractedData,
+              category: docCategory,
+              versionKind: 'deterministic',
+              fieldConfidence: mapped.fieldConfidence,
+              fieldEvidence: mapped.fieldEvidence,
+              fieldSourceLabels: aliased.fieldSourceLabels,
+              aliasMappings: aliased.aliasMappings,
+              fieldCandidates: mapped.fieldCandidates,
+              confidenceSource: 'deterministic_worker',
+              validationWarnings: combinedWarnings,
+              supabaseClient: supabase,
+            });
+            const { error: deterministicUpdateError } = await supabase
+              .from('documents_metadata')
+              .update({
+                status: 'Extracted',
+                extraction_status: 'needs_review',
+                pipeline_state: 'NEEDS_REVIEW',
+                extracted_data: mapped.extractedData,
+                category: docCategory,
+                updated_at: new Date().toISOString(),
+              })
+              .eq('id', doc.id)
+              .eq('client_id', doc.client_id);
+            if (deterministicUpdateError) throw deterministicUpdateError;
+          }
           if (!coverage.complete && preferLocalOpenRouter && !pdfPassword) {
             return await createLocalOpenRouterChallenge({
               req,
@@ -858,6 +1053,7 @@ router.post('/process', async (req, res) => {
           }
           if (!coverage.complete && geminiApproved && !pdfPassword) {
             console.info(`[Extraction] Deterministic ${docCategory} result is incomplete for doc=${doc.id}; attempting approved Gemini fallback.`);
+            console.info(`[Extraction] Deterministic version preserved before Gemini fallback version=${deterministicVersionResult?.version?.id || 'unknown'}.`);
           } else {
             const versionResult = await saveExtractionVersion({
               userId: req.user.id,
@@ -966,6 +1162,10 @@ router.post('/process', async (req, res) => {
       supabaseClient: supabase,
       extractionRunId,
       fieldAliases,
+      deterministicData: deterministicHybridContext?.data || {},
+      deterministicEvidence: deterministicHybridContext?.evidence || {},
+      deterministicConfidence: deterministicHybridContext?.confidence || {},
+      deterministicWarnings: deterministicHybridContext?.warnings || [],
     });
 
     const duration = Date.now() - startTime;
@@ -1053,17 +1253,9 @@ router.post('/process', async (req, res) => {
       message: err.message,
     });
   }
-});
+}
 
-/**
- * The old client-produced result endpoint is retired. Document extraction must
- * run against the private source through the server-owned hybrid pipeline.
- */
-router.post('/save', (_req, res) => res.status(410).json({
-  success: false,
-  code: 'SERVER_PIPELINE_REQUIRED',
-  message: 'Client-generated extraction results are no longer accepted. Use the standard extraction pipeline.',
-}));
+router.post('/process', processExtractionRequest);
 
 router.post('/review', async (req, res) => {
   const { documentId, correctedData, existingInvoiceId } = req.body || {};
@@ -1315,10 +1507,13 @@ router.get('/pending', async (req, res) => {
       const ownedClientIds = await getOwnedClientIds(req.user.id);
       const { data, error } = await supabase
         .from('documents_metadata')
-        .select('*')
+        .select('id, client_id, file_name, file_type, status, confidence_score, category, assessment_year, created_at')
         .in('client_id', ownedClientIds.length ? ownedClientIds : ['00000000-0000-0000-0000-000000000000'])
+        .is('deletion_requested_at', null)
+        .neq('source', 'Telegram')
         .in('status', ['Extracted'])
-        .order('created_at', { ascending: false });
+        .order('created_at', { ascending: false })
+        .limit(200);
       if (error) throw error;
       return res.json({ success: true, count: data.length, source: 'supabase', data });
     }
@@ -1374,8 +1569,22 @@ router.get('/ai-usage', async (req, res) => {
 // --- Helpers ---
 
 function getMimeType(fileType) {
-  const map = { 'PDF': 'application/pdf', 'PNG': 'image/png', 'JPG': 'image/jpeg', 'JPEG': 'image/jpeg', 'WEBP': 'image/webp' };
+  const map = {
+    PDF: 'application/pdf',
+    PNG: 'image/png',
+    JPG: 'image/jpeg',
+    JPEG: 'image/jpeg',
+    WEBP: 'image/webp',
+    JSON: 'application/json',
+    CSV: 'text/csv',
+    XLS: 'application/vnd.ms-excel',
+    XLSX: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    DOCX: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    OTHER: 'text/plain',
+    TXT: 'text/plain',
+  };
   return map[fileType?.toUpperCase()] || 'application/pdf';
 }
 
+router.processExtractionRequest = processExtractionRequest;
 module.exports = router;

@@ -26,6 +26,13 @@ function getWorkerDisposition(result) {
 
   if (result.pipeline_state === 'QUARANTINED') return 'quarantined';
   if (result.pipeline_state === 'AWAITING_PASSWORD') return 'awaiting_password';
+  if (result.pipeline_state === 'FAILED' || result.pipeline_state === 'FAILED_RETRYABLE') {
+    const error = new Error(result.error?.message || 'The extraction worker failed.');
+    error.status = result.pipeline_state === 'FAILED_RETRYABLE' ? 503 : 502;
+    error.code = result.error?.code || 'WORKER_EXECUTION_FAILED';
+    error.retryable = result.error?.retryable === true || result.pipeline_state === 'FAILED_RETRYABLE';
+    throw error;
+  }
   if (result.pipeline_state === 'EXTRACTED') {
     if (!Array.isArray(result.records)
       || result.records.some(record => !record || typeof record !== 'object' || Array.isArray(record)
@@ -67,6 +74,11 @@ function getClassificationMismatch(result, category) {
     ais_json: 'IncomeTax',
     tis_json: 'IncomeTax',
     notice: 'Notice',
+    gst_invoice: 'GST',
+    broker_capital_gains: 'General',
+    mutual_fund_cas: 'General',
+    salary_slip: 'Form16',
+    interest_certificate: 'BankStatement',
   }[detected];
   if (!detectedCategory || detectedCategory === category) return null;
   return { detected, detectedCategory, confidence };

@@ -7,17 +7,21 @@ function wait(ms) {
 async function fetchWithRetry(url, options = {}, {
   fetchImpl = fetch,
   timeoutMs = 30_000,
-  maxAttempts = 2,
+  maxAttempts,
   retryDelayMs = 250,
 } = {}) {
   let lastError = null;
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+  const method = String(options.method || 'GET').toUpperCase();
+  const hasIdempotencyKey = Boolean(options.headers?.['Idempotency-Key'] || options.headers?.['idempotency-key']);
+  const attemptLimit = maxAttempts ?? (method === 'POST' && !hasIdempotencyKey ? 1 : 2);
+
+  for (let attempt = 1; attempt <= attemptLimit; attempt += 1) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetchImpl(url, { ...options, signal: controller.signal });
-      if (response.ok || !RETRYABLE_PROVIDER_STATUSES.has(response.status) || attempt === maxAttempts) {
+      if (response.ok || !RETRYABLE_PROVIDER_STATUSES.has(response.status) || attempt === attemptLimit) {
         return response;
       }
       lastError = new Error(`Provider returned retryable status ${response.status}.`);
@@ -26,7 +30,7 @@ async function fetchWithRetry(url, options = {}, {
       if (error.name === 'AbortError') {
         lastError = Object.assign(new Error('The AI provider took too long to respond.'), { code: 'PROVIDER_TIMEOUT' });
       }
-      if (attempt === maxAttempts) throw lastError;
+      if (attempt === attemptLimit) throw lastError;
     } finally {
       clearTimeout(timeout);
     }

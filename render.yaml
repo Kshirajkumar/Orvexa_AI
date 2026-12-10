@@ -1,8 +1,13 @@
 services:
   - type: web
     name: orvexa-ai
-    branch: hybrid-ocr
+    branch: main
     runtime: docker
     dockerfilePath: ./services/backend/Dockerfile
     dockerContext: .
     healthCheckPath: /api/v1/health/ready
+    envVars:
+      - key: ORVEXA_REQUIRE_MALWARE_SCAN
+        value: "true"
+      - key: EXTRACTION_ASYNC_ENABLED
+        value: "true"

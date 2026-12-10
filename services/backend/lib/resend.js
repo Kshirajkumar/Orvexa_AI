@@ -409,7 +409,8 @@ async function testResendConnection() {
     const key = process.env.RESEND_API_KEY;
     // Resend API returns 401 if invalid key when calling /api-keys or /domains
     const res = await fetch('https://api.resend.com/api-keys', {
-      headers: { Authorization: `Bearer ${key}` }
+      headers: { Authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(10_000)
     });
 
     if (res.status === 200) {

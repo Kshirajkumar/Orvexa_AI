@@ -10,6 +10,10 @@ from extraction_worker.normalizer import (
 
 
 class NormalizerTests(unittest.TestCase):
+    def test_normalizes_unicode_rupee_prefix(self) -> None:
+        result = normalize_indian_amount("₹ 5,00,000")
+        self.assertTrue(result.is_valid)
+        self.assertEqual(result.value, 500000.0)
     def test_parses_indian_lakhs_crores_and_currency(self) -> None:
         res = normalize_indian_amount("₹ 12,50,000.50")
         self.assertTrue(res.is_valid)

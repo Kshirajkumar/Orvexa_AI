@@ -58,6 +58,24 @@ class ClassifierTests(unittest.TestCase):
         self.assertTrue(res.is_aadhaar_card)
         self.assertEqual(res.route_tier, "quarantine_aadhaar")
 
+    def test_does_not_classify_statistics_filename_as_tis(self) -> None:
+        res = classify_document(
+            mime="application/json",
+            data=b'{"rows": []}',
+            filename="statistics_export.json",
+        )
+        self.assertEqual(res.doc_type, "general")
+
+    def test_detects_aadhaar_from_ocr_text_without_filename_hint(self) -> None:
+        res = classify_document(
+            mime="image/png",
+            data=b"\x89PNG\r\n\x1a\n",
+            filename="IMG_2044.png",
+            text_sample="Unique Identification Authority of India UIDAI",
+        )
+        self.assertTrue(res.is_aadhaar_card)
+        self.assertEqual(res.route_tier, "quarantine_aadhaar")
+
 
 if __name__ == "__main__":
     unittest.main()

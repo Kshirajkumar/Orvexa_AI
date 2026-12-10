@@ -251,6 +251,7 @@ function buildExtractionEnvelope({
   sha256 = null,
   fieldSourceLabels = {},
   aliasMappings = [],
+  fieldCandidates = {},
 }) {
   const canonical = canonicalizeFields(data, category, fieldSourceLabels);
   const filingCanonical = ['IncomeTax', 'ITR1', 'ITR2', 'Form16'].includes(category)
@@ -280,6 +281,7 @@ function buildExtractionEnvelope({
     confidence_source: confidenceSource,
     normalization_events: canonical.normalization_events,
     alias_mappings: Array.isArray(aliasMappings) ? aliasMappings : [],
+    candidate_sets: fieldCandidates && typeof fieldCandidates === 'object' ? fieldCandidates : {},
   };
 
   for (const [path, confidence] of Object.entries(fieldConfidence || {})) {

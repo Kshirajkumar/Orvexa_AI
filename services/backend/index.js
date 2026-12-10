@@ -101,7 +101,10 @@ app.use('/api/v1/extraction', requireAuth, extractionRouter);
 app.use('/api/v1/whatsapp', whatsappRouter);
 app.use('/api/v1/telegram', telegramRouter);
 // Backward-compatible webhook path for the existing Render bot configuration.
-app.use('/telegram', telegramRouter);
+app.post('/telegram/webhook', (req, res, next) => {
+  req.url = '/webhook';
+  telegramRouter(req, res, next);
+});
 app.use('/api/v1/deadlines', requireAuth, deadlinesRouter);
 app.use('/api/v1/generate', requireAuth, generateRouter);
 app.use('/api/v1/chat', requireAuth, chatRouter);
@@ -220,6 +223,8 @@ app.get('/api/v1/health/detailed', requireOpsToken, async (_req, res) => {
       'POST /api/v1/documents/:id/versions',
       'POST /api/v1/documents/:id/verify',
       'POST /api/v1/extraction/process',
+      'GET  /api/v1/extraction/jobs/:jobId',
+      'GET  /api/v1/extraction/reconciliation/:clientId',
       'GET  /api/v1/extraction/pending',
       'GET  /api/v1/extraction/ai-usage',
       'GET  /api/v1/whatsapp/messages',
@@ -256,11 +261,9 @@ app.use((req, res) => {
 // ─── Global Error Handler ─────────────────────────────────────
 app.use((err, req, res, _next) => {
   if (err.type === 'entity.too.large') {
-    const message = req.path.endsWith('/send-file')
-      ? 'The attachment exceeds the configured 25 MB upload limit.'
-      : req.path.endsWith('/client-portal/documents')
-        ? 'Files must be 20 MB or smaller.'
-        : 'The request body is too large.';
+    const message = req.path.endsWith('/client-portal/documents')
+      ? 'Files must be 20 MB or smaller.'
+      : 'The request body is too large.';
     return res.status(413).json({ success: false, message });
   }
   logger.error('HTTP', 'unhandled request error', {
@@ -291,6 +294,9 @@ app.listen(PORT, () => {
     require('./lib/telegramScheduleWorker').startTelegramScheduleWorker();
     require('./lib/storageCleanupWorker').startStorageCleanupWorker();
     require('./lib/websiteEmailOutboxWorker').startWebsiteEmailOutboxWorker();
+    if (process.env.EXTRACTION_ASYNC_ENABLED === 'true') {
+      require('./lib/extractionQueueWorker').startExtractionQueueWorker();
+    }
   } else {
     logger.info('SERVER', 'background workers disabled on web process (RUN_WORKERS=false)');
   }

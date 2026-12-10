@@ -469,6 +469,7 @@ router.post('/:id/versions', async (req, res) => {
     if (!normalizedFileType || !matchesFileSignature(normalizedFileType, buffer)) {
       return res.status(400).json({ success: false, message: 'The replacement file content does not match its supported file type.' });
     }
+    const safeBuffer = normalizedFileType === 'CSV' ? sanitizeCsvFormulaBuffer(buffer) : buffer;
     const mimeTypes = {
       PDF: 'application/pdf', PNG: 'image/png', JPG: 'image/jpeg', JPEG: 'image/jpeg',
       WEBP: 'image/webp', CSV: 'text/csv', XLSX: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -492,7 +493,7 @@ router.post('/:id/versions', async (req, res) => {
     });
     if (reservationError) throw reservationError;
     reservationId = reservation;
-    uploadedObject = await uploadDocument(objectKey, buffer, mimeType);
+    uploadedObject = await uploadDocument(objectKey, safeBuffer, mimeType);
     const { data: version, error: versionError } = await supabase.rpc('register_document_version', {
       p_user_id: req.user.id,
       p_reservation_id: reservationId,
@@ -501,8 +502,8 @@ router.post('/:id/versions', async (req, res) => {
       p_storage_object_path: uploadedObject.objectKey,
       p_file_name: normalizedFileName,
       p_file_type: normalizedFileType,
-      p_file_size_kb: Number((buffer.length / 1024).toFixed(2)),
-      p_file_sha256: sha256(buffer),
+      p_file_size_kb: Number((safeBuffer.length / 1024).toFixed(2)),
+      p_file_sha256: sha256(safeBuffer),
       p_mime_type: mimeType
     });
     if (versionError || !version) throw versionError || new Error('The replacement version was not saved.');

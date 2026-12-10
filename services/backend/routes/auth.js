@@ -20,7 +20,7 @@ const { createClient } = require('@supabase/supabase-js');
 const router = express.Router();
 const { supabase, isConnected, SUPABASE_SERVER_KEY } = require('../db/supabase');
 const { ACCOUNT_ROLE, getAccountRole, isClientAccount } = require('../lib/accountRoles');
-const { requireAuth } = require('../middleware/requireAuth');
+const { requireAuth, invalidateAuthTokenCache } = require('../middleware/requireAuth');
 const { deleteAccountStorage, deleteAccountVaultSecrets, purgeAccountCompletely } = require('../lib/accountDeletion');
 const { isResendConfigured, getResendConfigurationIssue, sendEmailVerificationCode } = require('../lib/resend');
 const ALLOWED_PRACTICE_TYPES = new Set(['Chartered Accountant (CA)', 'Individual']);
@@ -38,45 +38,12 @@ function signAccountDeletionChallenge(payload) {
   return `${encodedPayload}.${signature}`;
 }
 
-function verifyAccountDeletionChallenge(token, userId) {
-  if (typeof token !== 'string' || token.length > 2048) return false;
-  const parts = token.split('.');
-  if (parts.length !== 2 || !parts[0] || !parts[1]) return false;
-  const [encodedPayload, signature] = parts;
-  const secret = SUPABASE_SERVER_KEY;
-  if (!secret) return false;
-  const expected = crypto.createHmac('sha256', secret).update(encodedPayload).digest();
-  let actual;
-  try {
-    if (!/^[A-Za-z0-9_-]+$/.test(signature)) return false;
-    actual = Buffer.from(signature, 'base64url');
-  } catch {
-    return false;
-  }
-  if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) return false;
-
-  try {
-    const payload = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8'));
-    return payload.sub === userId
-      && Number.isInteger(payload.exp)
-      && payload.exp > Math.floor(Date.now() / 1000)
-      && typeof payload.nonce === 'string'
-      && /^[A-Za-z0-9_-]{32}$/.test(payload.nonce);
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Decode and verify a deletion challenge token without requiring a live Supabase session.
- * Returns the user ID (sub) if the challenge is valid; null otherwise.
- */
-function decodeChallengeSub(token) {
+function decodeChallengePayload(token) {
   if (typeof token !== 'string' || token.length > 2048) return null;
   const parts = token.split('.');
   if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
   const [encodedPayload, signature] = parts;
-  const secret = process.env.SUPABASE_SECRET_KEY;
+  const secret = SUPABASE_SERVER_KEY;
   if (!secret) return null;
   const expected = crypto.createHmac('sha256', secret).update(encodedPayload).digest();
   let actual;
@@ -96,17 +63,30 @@ function decodeChallengeSub(token) {
       typeof payload.nonce !== 'string' ||
       !/^[A-Za-z0-9_-]{32}$/.test(payload.nonce)
     ) return null;
-    return payload.sub;
+    return payload;
   } catch {
     return null;
   }
 }
 
 // ──────────────────────────────────────────────────────────
-// Rate Limiting (in-memory, per IP+email)
+// Rate Limiting (bounded in-memory, per IP+email)
 // Max 5 failed attempts in 60 s → 60 s lockout
 // ──────────────────────────────────────────────────────────
+const MAX_RATE_LIMIT_ENTRIES = 10_000;
 const loginAttempts = new Map();
+const usedDeletionNonces = new Map();
+
+function pruneBoundedMap(map, maxEntries) {
+  if (map.size < maxEntries) return;
+  const now = Date.now();
+  for (const [k, v] of map.entries()) {
+    if ((v.lockoutUntil && v.lockoutUntil < now) || (v.expiresAt && v.expiresAt < now) || map.size >= maxEntries) {
+      map.delete(k);
+    }
+    if (map.size < maxEntries) break;
+  }
+}
 
 function checkRateLimit(key) {
   const now = Date.now();
@@ -127,6 +107,7 @@ function checkRateLimit(key) {
 }
 
 function recordFailedAttempt(key) {
+  pruneBoundedMap(loginAttempts, MAX_RATE_LIMIT_ENTRIES);
   const now = Date.now();
   const record = loginAttempts.get(key) || { count: 0, firstAttemptAt: now };
   record.count += 1;
@@ -395,9 +376,17 @@ router.post('/verify-email-otp', async (req, res) => {
     const expected = Buffer.from(challenge.code_hash, 'hex');
     const received = Buffer.from(hashEmailOtp(code), 'hex');
     if (expected.length !== received.length || !crypto.timingSafeEqual(expected, received)) {
-      await supabase.from('auth_email_verification_challenges')
-        .update({ attempts: challenge.attempts + 1 })
-        .eq('id', challenge.id);
+      const { data: attemptRows, error: rpcErr } = await supabase.rpc('increment_email_otp_attempt', {
+        p_challenge_id: challenge.id,
+        p_max_attempts: challenge.max_attempts || EMAIL_OTP_MAX_ATTEMPTS,
+      });
+      if (rpcErr) {
+        await supabase.from('auth_email_verification_challenges')
+          .update({ attempts: challenge.attempts + 1 })
+          .eq('id', challenge.id);
+      } else if (Array.isArray(attemptRows) && attemptRows[0]?.locked) {
+        return res.status(429).json({ success: false, message: 'Too many incorrect codes. Request a new verification code.' });
+      }
       return res.status(400).json({ success: false, message: 'That code is incorrect. Check the email and try again.' });
     }
 
@@ -467,52 +456,7 @@ router.post('/login', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Email and password are required.' });
     }
 
-    // ── STEP 1: Check whether an account exists for this email ──────────
-    // If the server-role key is configured, query admin.listUsers to check existence.
-    const hasServiceKey = typeof process.env.SUPABASE_SECRET_KEY === 'string'
-      && process.env.SUPABASE_SECRET_KEY.trim().length > 20
-      && !process.env.SUPABASE_SECRET_KEY.trim().startsWith('your_');
-
-    if (hasServiceKey && supabase?.auth?.admin) {
-      try {
-        let existingUser = null;
-        let lookupSucceeded = false;
-        let page = 1;
-        let hasMore = true;
-
-        while (hasMore && !existingUser && page <= 5) {
-          const { data: listData, error: listErr } = await supabase.auth.admin.listUsers({
-            page,
-            perPage: 200,
-          });
-          if (listErr) {
-            lookupSucceeded = false;
-            break;
-          }
-          lookupSucceeded = true;
-          const users = listData?.users || [];
-          existingUser = users.find(u => u.email && u.email.toLowerCase() === cleanEmail) || null;
-          if (existingUser || users.length < 200) {
-            hasMore = false;
-          } else {
-            page += 1;
-          }
-        }
-
-        // Only return 404 if lookup completed successfully and definitely did not find the email
-        if (lookupSucceeded && !existingUser) {
-          return res.status(404).json({
-            success: false,
-            accountNotFound: true,
-            message: `No account found for "${cleanEmail}". Please sign up to create your practice workspace.`
-          });
-        }
-      } catch (err) {
-        // If admin enumeration fails for any reason, safely fall through to signInWithPassword
-      }
-    }
-
-    // ── STEP 2: Account exists — attempt password-based sign-in ─────────
+    // Attempt password-based sign-in directly (no admin listUsers enumeration).
     const { data: supaAuth, error: supaErr } = await supabase.auth.signInWithPassword({
       email: cleanEmail,
       password
@@ -522,15 +466,9 @@ router.post('/login', async (req, res) => {
       recordFailedAttempt(rateKey);
       const updated = checkRateLimit(rateKey);
 
-      // Re-check: if Supabase says the user is not found at this stage it means
-      // the account genuinely does not exist (the admin lookup may have been skipped).
-      const isNotFound = supaErr?.message?.toLowerCase().includes('invalid login credentials')
-        || supaErr?.status === 400;
-
       return res.status(401).json({
         success: false,
         remainingAttempts: updated.allowed ? updated.remaining : 0,
-        accountNotFound: false,
         message: supaErr?.message === 'Email not confirmed'
           ? 'Your email address has not been confirmed. Please check your inbox and click the confirmation link.'
           : 'Invalid email or password. Please check your credentials.'
@@ -701,7 +639,7 @@ router.post('/delete-account/verify', requireAuth, async (req, res) => {
   }
 });
 
-router.post('/delete-account/confirm', async (req, res) => {
+router.post('/delete-account/confirm', requireAuth, async (req, res) => {
   if (!requireSupabase(res)) return;
   const storageBucket = String(process.env.SUPABASE_STORAGE_BUCKET || '').trim();
   if (!storageBucket) {
@@ -716,18 +654,41 @@ router.post('/delete-account/confirm', async (req, res) => {
       message: `Type ${ACCOUNT_DELETE_CONFIRMATION} exactly to confirm permanent account deletion.`
     });
   }
-  // Extract user ID from the cryptographically-signed deletion challenge.
-  // This avoids requiring a live Supabase session for the final deletion step.
-  const userId = decodeChallengeSub(req.body?.challenge);
-  if (!userId) {
+  const challengePayload = decodeChallengePayload(req.body?.challenge);
+  if (!challengePayload || challengePayload.sub !== req.user.id) {
     return res.status(401).json({
       success: false,
       message: 'The password verification expired or is invalid. Verify your password again.'
     });
   }
+  const userId = challengePayload.sub;
+  const expiresAtIso = new Date(challengePayload.exp * 1000).toISOString();
+  try {
+    const { data: nonceConsumed, error: nonceErr } = await supabase.rpc('consume_account_deletion_nonce', {
+      p_nonce: challengePayload.nonce,
+      p_user_id: userId,
+      p_expires_at: expiresAtIso,
+    });
+    if (nonceErr) {
+      if (usedDeletionNonces.has(challengePayload.nonce)) {
+        return res.status(401).json({ success: false, message: 'This deletion challenge has already been used.' });
+      }
+      pruneBoundedMap(usedDeletionNonces, MAX_RATE_LIMIT_ENTRIES);
+      usedDeletionNonces.set(challengePayload.nonce, { expiresAt: challengePayload.exp * 1000 });
+    } else if (nonceConsumed === false) {
+      return res.status(401).json({ success: false, message: 'This deletion challenge has already been used.' });
+    }
+  } catch {
+    if (usedDeletionNonces.has(challengePayload.nonce)) {
+      return res.status(401).json({ success: false, message: 'This deletion challenge has already been used.' });
+    }
+    pruneBoundedMap(usedDeletionNonces, MAX_RATE_LIMIT_ENTRIES);
+    usedDeletionNonces.set(challengePayload.nonce, { expiresAt: challengePayload.exp * 1000 });
+  }
 
   try {
     const result = await purgeAccountCompletely(supabase, userId, storageBucket);
+    invalidateAuthTokenCache(req.accessToken);
 
     console.info(`[AUTH] Account ${userId} permanently deleted; removed ${result.deletedObjectCount} private cloud object(s), ${result.deletedSecretCount} integration secret(s), ${result.deletedPortalCount || 0} client portal account(s), and ${result.clientCount || 0} client record(s).`);
     res.setHeader('Cache-Control', 'no-store');
@@ -750,58 +711,31 @@ router.post('/delete-account/confirm', async (req, res) => {
 // Validates the bearer JWT with Supabase and returns the
 // full user profile including onboarding state.
 // ──────────────────────────────────────────────────────────
-router.get('/me', async (req, res) => {
+router.get('/me', requireAuth, async (req, res) => {
   if (!requireSupabase(res)) return;
-
-  const authHeader = req.headers.authorization;
-  if (!authHeader?.startsWith('Bearer ')) {
-    return res.status(401).json({ success: false, message: 'No authorization token provided.' });
-  }
-
-  const token = authHeader.split(' ')[1];
-
-  const { data, error } = await supabase.auth.getUser(token);
-  if (error || !data?.user) {
-    return res.status(401).json({ success: false, message: 'Session is invalid or has expired. Please log in again.' });
-  }
-
-  const profile = await fetchUserProfile(data.user.id, data.user);
-
+  const profile = await fetchUserProfile(req.user.id, req.user);
   return res.json({
     success: true,
-    user: buildUserResponse(data.user, profile)
+    user: buildUserResponse(req.user, profile)
   });
 });
 
 // Mark the user's profile and initial client setup as complete.
-router.post('/onboarding-complete', async (req, res) => {
+router.post('/onboarding-complete', requireAuth, async (req, res) => {
   if (!requireSupabase(res)) return;
-
-  const authHeader = req.headers.authorization;
-  if (!authHeader?.startsWith('Bearer ')) {
-    return res.status(401).json({ success: false, message: 'No authorization token provided.' });
-  }
-
-  const token = authHeader.split(' ')[1];
-
-  // Verify the JWT
-  const { data, error } = await supabase.auth.getUser(token);
-  if (error || !data?.user) {
-    return res.status(401).json({ success: false, message: 'Session is invalid or has expired.' });
-  }
 
   // Keep the onboarding marker but never persist a machine-specific folder path.
   const { error: updateErr } = await supabase
     .from('user_profiles')
     .update({ onboarding_complete: true, updated_at: new Date().toISOString() })
-    .eq('id', data.user.id);
+    .eq('id', req.user.id);
 
   if (updateErr) {
     console.error('[AUTH] Onboarding completion save error:', updateErr.message);
     return res.status(500).json({ success: false, message: 'Failed to complete onboarding. Please try again.' });
   }
 
-  console.log(`[AUTH] Onboarding completed for user ${data.user.id}.`);
+  console.log(`[AUTH] Onboarding completed for user ${req.user.id}.`);
   return res.json({
     success: true,
     message: 'Onboarding completed.'
@@ -812,38 +746,26 @@ router.post('/onboarding-complete', async (req, res) => {
 // PATCH /api/v1/auth/profile
 // Update personal profile fields (name, practiceType, membershipNo)
 // ──────────────────────────────────────────────────────────
-router.patch('/profile', async (req, res) => {
+router.patch('/profile', requireAuth, async (req, res) => {
   if (!requireSupabase(res)) return;
-
-  const authHeader = req.headers.authorization;
-  if (!authHeader?.startsWith('Bearer ')) {
-    return res.status(401).json({ success: false, message: 'No authorization token provided.' });
-  }
-
-  const token = authHeader.split(' ')[1];
-  const { name, practiceType, membershipNo } = req.body;
-
-  const { data, error } = await supabase.auth.getUser(token);
-  if (error || !data?.user) {
-    return res.status(401).json({ success: false, message: 'Session is invalid or has expired.' });
-  }
+  const { name, practiceType, membershipNo } = req.body || {};
 
   const updates = {};
-  if (name) updates.full_name = name.trim();
-  if (practiceType) {
+  if (typeof name === 'string' && name.trim()) updates.full_name = name.trim();
+  if (typeof practiceType === 'string' && practiceType.trim()) {
     const cleanPracticeType = practiceType.trim();
     if (!ALLOWED_PRACTICE_TYPES.has(cleanPracticeType)) {
       return res.status(400).json({ success: false, message: 'Practice category must be Chartered Accountant (CA) or Individual.' });
     }
     updates.practice_type = cleanPracticeType;
   }
-  if (membershipNo !== undefined) updates.membership_no = membershipNo ? membershipNo.trim() : null;
+  if (membershipNo !== undefined) updates.membership_no = typeof membershipNo === 'string' && membershipNo.trim() ? membershipNo.trim() : null;
   updates.updated_at = new Date().toISOString();
 
   const { data: updatedProfile, error: updateErr } = await supabase
     .from('user_profiles')
     .update(updates)
-    .eq('id', data.user.id)
+    .eq('id', req.user.id)
     .select()
     .single();
 
@@ -855,7 +777,7 @@ router.patch('/profile', async (req, res) => {
   return res.json({
     success: true,
     message: 'Profile updated successfully.',
-    user: buildUserResponse(data.user, updatedProfile)
+    user: buildUserResponse(req.user, updatedProfile)
   });
 });
 

@@ -5,18 +5,20 @@ import re
 from typing import Any, Callable, Optional
 
 from .. import PIPELINE_VERSION
+from ..classifier import is_garbled_text
 from ..models import CanonicalRecord, SourceDimensions, SourceLocation, ValidationEntry, normalize_bbox
 from ..normalizer import normalize_indian_amount
 
 ENGINE_VERSION = "pdfplumber@0.11.x"
+MIN_DIGITAL_PAGE_CHARS = 10
 
 FIELD_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     ("pan", re.compile(r"\bPAN\s*(?:of\s+the\s+Employee|No\.?)?\s*[:\-]?\s*([A-Z]{5}[0-9]{4}[A-Z])\b", re.IGNORECASE), "str"),
     ("employer_tan", re.compile(r"\bTAN\s*(?:of\s+the\s+Deductor|No\.?)?\s*[:\-]?\s*([A-Z]{4}[0-9]{5}[A-Z])\b", re.IGNORECASE), "str"),
-    ("gross_salary", re.compile(r"Gross\s+Salary\s*[:\-]?\s*([₹Rs.\s\d,]+(?:\.\d{1,2})?)", re.IGNORECASE), "amount"),
-    ("total_tds", re.compile(r"(?:Total\s+Tax\s+Deducted|Total\s+TDS)\s*[:\-]?\s*([₹Rs.\s\d,]+(?:\.\d{1,2})?)", re.IGNORECASE), "amount"),
-    ("opening_balance", re.compile(r"Opening\s+Balance\s*[:\-]?\s*([₹Rs.\s\d,()]+(?:\.\d{1,2})?(?:\s*(?:CR|DR))?)", re.IGNORECASE), "amount"),
-    ("closing_balance", re.compile(r"Closing\s+Balance\s*[:\-]?\s*([₹Rs.\s\d,()]+(?:\.\d{1,2})?(?:\s*(?:CR|DR))?)", re.IGNORECASE), "amount"),
+    ("gross_salary", re.compile(r"Gross\s+Salary\s*[:\-]?\s*((?:\u20b9|Rs\.?|INR)?[ \t]*[\d,]+(?:\.\d{1,2})?)", re.IGNORECASE), "amount"),
+    ("total_tds", re.compile(r"(?:Total\s+Tax\s+Deducted|Total\s+TDS)\s*[:\-]?\s*((?:\u20b9|Rs\.?|INR)?[ \t]*[\d,]+(?:\.\d{1,2})?)", re.IGNORECASE), "amount"),
+    ("opening_balance", re.compile(r"Opening\s+Balance\s*[:\-]?\s*((?:\u20b9|Rs\.?|INR)?[ \t]*[\d,]+(?:\.\d{1,2})?(?:[ \t]*(?:CR|DR))?)", re.IGNORECASE), "amount"),
+    ("closing_balance", re.compile(r"Closing\s+Balance\s*[:\-]?\s*((?:\u20b9|Rs\.?|INR)?[ \t]*[\d,]+(?:\.\d{1,2})?(?:[ \t]*(?:CR|DR))?)", re.IGNORECASE), "amount"),
 )
 
 
@@ -64,6 +66,7 @@ def extract_digital_pdf(
 
     records: list[CanonicalRecord] = []
     page_texts: list[str] = []
+    ocr_needed_pages: set[int] = set()
 
     with pdf_ctx as pdf:
         for page_num, page in enumerate(pdf.pages, start=1):
@@ -74,6 +77,12 @@ def extract_digital_pdf(
                 rotation = 0
 
             text = page.extract_text() or ""
+            non_ws_len = len("".join(text.split()))
+            if non_ws_len < MIN_DIGITAL_PAGE_CHARS or is_garbled_text(text):
+                ocr_needed_pages.add(page_num)
+                page_texts.append("")
+                continue
+
             page_texts.append(text)
             words = page.extract_words() if hasattr(page, "extract_words") else []
 
@@ -121,7 +130,31 @@ def extract_digital_pdf(
                     )
                 )
 
-    return records, "\n".join(page_texts)
+    # Hybrid per-page fallback: route only garbled or scanned pages to PaddleOCR.
+    # Only run OCR here if the digital text isn't already flagged as Aadhaar.
+    if ocr_needed_pages and len(ocr_needed_pages) < len(page_texts):
+        from ..classifier import classify_document
+        pre_check = classify_document(mime="application/pdf", data=b"", filename="", text_sample="\n".join(t for t in page_texts if t))
+        if not pre_check.is_aadhaar_card:
+            try:
+                from .paddle_ocr import extract_paddle_pages, render_pdf_pages
+                rendered = render_pdf_pages(data, password, page_numbers=ocr_needed_pages)
+                ocr_records, ocr_text = extract_paddle_pages(
+                    rendered,
+                    doc_id=doc_id,
+                    client_id=client_id,
+                    firm_id=firm_id,
+                    fy=fy,
+                    ay=ay,
+                    doc_type=doc_type,
+                )
+                records.extend(ocr_records)
+                if ocr_text.strip():
+                    page_texts.append(ocr_text)
+            except Exception:
+                pass
+
+    return records, "\n".join(t for t in page_texts if t)
 
 
 def _locate_snippet_bbox(

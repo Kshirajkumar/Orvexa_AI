@@ -44,11 +44,16 @@ router.post('/notice-response', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Client not found.' });
     }
 
-    // Fetch client profile from Supabase
-    let client = { name: 'Valued Client', pan: 'N/A', id: clientId };
-    const { data: clientRecord, error: clientError } = await supabase.from('clients').select('*').eq('id', clientId).eq('user_id', req.user.id).single();
+    const { data: clientRecord, error: clientError } = await supabase
+      .from('clients')
+      .select('id, name, pan, entity_type')
+      .eq('id', clientId)
+      .eq('user_id', req.user.id)
+      .is('deletion_requested_at', null)
+      .maybeSingle();
     if (clientError) throw clientError;
-    if (clientRecord) client = clientRecord;
+    if (!clientRecord) return res.status(404).json({ success: false, message: 'Client not found.' });
+    const client = clientRecord;
 
     let draftText = '';
     let inputTokens = 0, outputTokens = 0;
@@ -82,7 +87,8 @@ Draft the response letter in formal English, including:
 5. Request to drop/reduce demand
 6. Signature block`;
 
-      const geminiRes = await fetch(
+      const { fetchWithRetry } = require('../lib/providerRequest');
+      const geminiRes = await fetchWithRetry(
         `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiConfig.model)}:generateContent`,
         {
           method: 'POST',
@@ -92,12 +98,17 @@ Draft the response letter in formal English, including:
             contents: [{ parts: [{ text: prompt }] }],
             generationConfig: { temperature: 0.4, maxOutputTokens: 3000 }
           })
-        }
+        },
+        { timeoutMs: 30_000 }
       );
-      const geminiJson = await geminiRes.json();
-      draftText = geminiJson.candidates?.[0]?.content?.parts?.[0]?.text || getFallbackNoticeDraft(client, section, assessmentYear);
-      inputTokens = geminiJson.usageMetadata?.promptTokenCount || 0;
-      outputTokens = geminiJson.usageMetadata?.candidatesTokenCount || 0;
+      if (geminiRes.ok) {
+        const geminiJson = await geminiRes.json();
+        draftText = geminiJson.candidates?.[0]?.content?.parts?.[0]?.text || getFallbackNoticeDraft(client, section, assessmentYear);
+        inputTokens = geminiJson.usageMetadata?.promptTokenCount || 0;
+        outputTokens = geminiJson.usageMetadata?.candidatesTokenCount || 0;
+      } else {
+        draftText = getFallbackNoticeDraft(client, section, assessmentYear);
+      }
     } else {
       draftText = getFallbackNoticeDraft(client, section, assessmentYear);
     }

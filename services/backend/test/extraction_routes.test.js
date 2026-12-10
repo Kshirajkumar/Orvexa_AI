@@ -3,7 +3,7 @@ const test = require('node:test');
 const express = require('express');
 const extractionRouter = require('../routes/extraction');
 
-test('client-generated extraction results are rejected by the retired save endpoint', async (t) => {
+test('retired client-generated save endpoint is completely removed', async (t) => {
   const app = express();
   app.use(express.json());
   app.use('/extraction', extractionRouter);
@@ -17,10 +17,5 @@ test('client-generated extraction results are rejected by the retired save endpo
     body: JSON.stringify({ documentId: 'not-a-document', extractedData: { total: 999 } }),
   });
 
-  assert.equal(response.status, 410);
-  assert.deepEqual(await response.json(), {
-    success: false,
-    code: 'SERVER_PIPELINE_REQUIRED',
-    message: 'Client-generated extraction results are no longer accepted. Use the standard extraction pipeline.',
-  });
+  assert.equal(response.status, 404);
 });

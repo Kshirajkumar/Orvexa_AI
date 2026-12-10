@@ -4,6 +4,8 @@ node_modules
 dist
 .env.local
 .playwright-mcp/
+services/backend/New Data Extractions Worker/.venv/
+services/backend/New Data Extractions Worker/.paddlex/
 
 # Separate repositories — do not push into this repo
 Taxflow.AI Website/

@@ -43,6 +43,54 @@ test('parseAndValidateExtractionOutput rejects malformed JSON with status 502', 
   });
 });
 
+test('Gemini provider rejects truncated candidate responses', async () => {
+  const { GeminiProviderAdapter } = require('../lib/extractionEngine');
+  const provider = new GeminiProviderAdapter({
+    apiKey: 'test-key',
+    fetchImpl: async () => new Response(JSON.stringify({
+      candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: '{"invoice_number":"INV-1"' }] } }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }),
+  });
+  await assert.rejects(provider.extract({
+    mimeType: 'application/pdf',
+    base64Content: 'ZmFrZQ==',
+    docCategory: 'GST',
+    assessmentYear: '2026-27',
+  }), error => error.code === 'PROVIDER_OUTPUT_TRUNCATED' && error.status === 502);
+});
+
+test('hybrid fusion preserves deterministic values and rejects unsupported AI-only values', () => {
+  const { fuseExtractionCandidates } = require('../lib/extractionFusion');
+  const fused = fuseExtractionCandidates({
+    deterministicData: { invoice_number: 'INV-1', grand_total: 100 },
+    deterministicEvidence: { invoice_number: { page: 1, quote: 'Invoice No INV-1' } },
+    providerData: { invoice_number: 'INV-1', grand_total: 200, vendor_name: 'Acme' },
+    providerEvidence: {
+      invoice_number: { page: 1, quote: 'Invoice No INV-1' },
+      grand_total: { page: 1, quote: 'Grand Total 200' },
+      vendor_name: { page: 1, quote: 'Vendor Acme' },
+    },
+  });
+  assert.equal(fused.extractedData.invoice_number, 'INV-1');
+  assert.equal(fused.extractedData.grand_total, undefined);
+  assert.equal(fused.extractedData.vendor_name, 'Acme');
+  assert.equal(fused.reviewWarnings.find(w => w.path === 'grand_total').code, 'FIELD_CONFLICT');
+  assert.equal(fused.reviewWarnings.find(w => w.path === 'vendor_name'), undefined);
+});
+
+test('hybrid fusion does not let AI resolve a deterministic conflict silently', () => {
+  const { fuseExtractionCandidates } = require('../lib/extractionFusion');
+  const fused = fuseExtractionCandidates({
+    deterministicData: {},
+    deterministicWarnings: [],
+    providerData: { closing_balance: 12000 },
+    providerEvidence: { closing_balance: { page: 5, quote: 'Closing Balance 12,000' } },
+    blockedFields: new Set(['closing_balance']),
+  });
+  assert.equal(fused.extractedData.closing_balance, undefined);
+  assert.equal(fused.reviewWarnings[0].code, 'FIELD_CONFLICT');
+});
+
 test('processDocumentExtraction executes end-to-end with MockProviderAdapter', async () => {
   const sampleData = {
     document_type: 'Invoice',
@@ -55,7 +103,10 @@ test('processDocumentExtraction executes end-to-end with MockProviderAdapter', a
     unreadable_fields: [],
   };
 
-  const mockAdapter = new MockProviderAdapter(sampleData);
+  const mockAdapter = new MockProviderAdapter({
+    data: sampleData,
+    field_evidence: { document_type: { page: 1, quote: 'Invoice' } },
+  });
   const mockDocument = {
     id: '11111111-1111-4111-8111-111111111111',
     client_id: '22222222-2222-4222-8222-222222222222',

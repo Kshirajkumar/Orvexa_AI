@@ -26,6 +26,7 @@ export async function resolveAiProvider(): Promise<'local' | 'backend'> {
 const API_ORIGIN = 'https://api.getorvexa.in';
 const API_BASE_URL = `${API_ORIGIN}/api/v1`;
 const API_TIMEOUT_MS = 10_000;
+const API_MUTATION_TIMEOUT_MS = 30_000;
 const API_PRIMARY_RETRY_DELAYS_MS = [1_000, 2_500];
 
 function shouldRetryApiRequest(method: string, status?: number) {
@@ -35,12 +36,12 @@ function shouldRetryApiRequest(method: string, status?: number) {
 
 const inFlightGetRequests = new Map<string, Promise<Response>>();
 
-async function executeApiRequestWithRetries(request: Request, replaySafe: boolean): Promise<Response> {
+async function executeApiRequestWithRetries(request: Request, replaySafe: boolean, hasCallerSignal: boolean): Promise<Response> {
   const primaryAttempts = replaySafe ? API_PRIMARY_RETRY_DELAYS_MS.length + 1 : 1;
 
   for (let attempt = 0; attempt < primaryAttempts; attempt += 1) {
     try {
-      const response = await fetchApiWithTimeout(request, replaySafe);
+      const response = await fetchApiWithTimeout(request, replaySafe ? API_TIMEOUT_MS : (hasCallerSignal ? 0 : API_MUTATION_TIMEOUT_MS));
       if (!replaySafe || !shouldRetryApiRequest(request.method, response.status) || attempt === primaryAttempts - 1) return response;
     } catch (error) {
       if (!replaySafe || request.signal.aborted || attempt === primaryAttempts - 1) throw error;
@@ -75,7 +76,7 @@ async function fetchApiRequest(input: RequestInfo | URL, init?: RequestInit): Pr
         // Fall through to a fresh request if the shared flight failed or could not be cloned.
       }
     }
-    const flight = executeApiRequestWithRetries(request, replaySafe).finally(() => {
+    const flight = executeApiRequestWithRetries(request, replaySafe, false).finally(() => {
       if (inFlightGetRequests.get(dedupeKey) === flight) {
         inFlightGetRequests.delete(dedupeKey);
       }
@@ -84,11 +85,11 @@ async function fetchApiRequest(input: RequestInfo | URL, init?: RequestInit): Pr
     return (await flight).clone();
   }
 
-  return executeApiRequestWithRetries(request, replaySafe);
+  return executeApiRequestWithRetries(request, replaySafe, Boolean(init?.signal));
 }
 
-async function fetchApiWithTimeout(seed: Request, timeoutEnabled: boolean): Promise<Response> {
-  if (!timeoutEnabled) return globalThis.fetch(seed);
+async function fetchApiWithTimeout(seed: Request, timeoutMs: number): Promise<Response> {
+  if (!timeoutMs) return globalThis.fetch(seed);
 
   const controller = new AbortController();
   const abortForCaller = () => controller.abort(seed.signal.reason);
@@ -101,7 +102,7 @@ async function fetchApiWithTimeout(seed: Request, timeoutEnabled: boolean): Prom
   const timeout = window.setTimeout(() => {
     timedOut = true;
     controller.abort();
-  }, API_TIMEOUT_MS);
+  }, timeoutMs);
 
   try {
     return await globalThis.fetch(new Request(seed.clone(), { signal: controller.signal }));

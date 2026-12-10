@@ -107,6 +107,28 @@ class CliRoutingTests(unittest.TestCase):
         finally:
             input_path.unlink(missing_ok=True)
 
+    def test_generic_named_image_is_quarantined_after_ocr_detects_aadhaar(self) -> None:
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+            tmp.write(b"\x89PNG\r\n\x1a\n")
+            input_path = Path(tmp.name)
+
+        try:
+            with patch("extraction_worker.cli.extract_ocr", return_value=([], "Unique Identification Authority of India UIDAI")):
+                result = run_extraction(
+                    input_path,
+                    doc_id="doc_aadhaar",
+                    client_id="client_1",
+                    firm_id="firm_1",
+                    fy="2025-26",
+                    ay="2026-27",
+                    doc_type="general",
+                )
+
+            self.assertEqual(result["pipeline_state"], "QUARANTINED")
+            self.assertEqual(result["error"]["code"], "AADHAAR_UPLOAD_BLOCKED")
+        finally:
+            input_path.unlink(missing_ok=True)
+
     def test_cli_consumes_pdf_password_from_ephemeral_environment(self) -> None:
         output = StringIO()
         with patch.dict(os.environ, {"ORVEXA_PDF_PASSWORD": "attempt-only-password"}):

@@ -4,6 +4,13 @@
 
 const CSV_FORMULA_PREFIX_PATTERN = /^[=+\-@\t\r]/;
 
+let nodeRs = null;
+try {
+  nodeRs = require('../orvexa_node_rs');
+} catch {
+  nodeRs = null;
+}
+
 function isSafeOfficeZip(buffer, requiredEntries = []) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 4) return false;
   if (buffer[0] !== 0x50 || buffer[1] !== 0x4b || buffer[2] !== 0x03 || buffer[3] !== 0x04) {
@@ -15,6 +22,9 @@ function isSafeOfficeZip(buffer, requiredEntries = []) {
 
 function matchesFileSignature(fileType, buffer) {
   if (!Buffer.isBuffer(buffer) || !buffer.length) return false;
+  if (nodeRs && typeof nodeRs.matchesFileSignature === 'function' && fileType !== 'JSON') {
+    return nodeRs.matchesFileSignature(fileType, buffer);
+  }
   const startsWith = (...bytes) => bytes.every((byte, index) => buffer[index] === byte);
   switch (fileType) {
     case 'PDF':
@@ -71,6 +81,9 @@ function sanitizeCsvCell(cell) {
  */
 function sanitizeCsvFormulaBuffer(buffer) {
   if (!Buffer.isBuffer(buffer)) return buffer;
+  if (nodeRs && typeof nodeRs.sanitizeCsvFormulaBuffer === 'function') {
+    return nodeRs.sanitizeCsvFormulaBuffer(buffer);
+  }
   const text = new TextDecoder('utf-8', { fatal: false }).decode(buffer);
   const lines = text.split(/\r?\n/);
   const sanitizedLines = lines.map((line) => {

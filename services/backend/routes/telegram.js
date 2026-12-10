@@ -794,16 +794,30 @@ router.get('/unread', requireAuth, async (req, res) => {
 router.get('/previews', requireAuth, async (req, res) => {
   try {
     if (!isConnected) return res.json({ success: true, data: {} });
+    const { data: rpcRows, error: rpcError } = await supabase.rpc('get_telegram_client_previews', {
+      p_user_id: req.user.id,
+      p_limit: 200,
+    });
+    if (!rpcError && Array.isArray(rpcRows)) {
+      const data = {};
+      for (const row of rpcRows) {
+        if (row?.client_id) data[row.client_id] = row;
+      }
+      return res.json({ success: true, data });
+    }
+
     const { data: clients, error: clientError } = await supabase
       .from('clients')
       .select('id')
-      .eq('user_id', req.user.id);
+      .eq('user_id', req.user.id)
+      .is('deletion_requested_at', null)
+      .limit(200);
     if (clientError) throw clientError;
     const clientIds = (clients || []).map((client) => client.id);
     if (!clientIds.length) return res.json({ success: true, data: {} });
 
     const data = {};
-    const batchSize = 10;
+    const batchSize = 5;
     for (let index = 0; index < clientIds.length; index += batchSize) {
       const batch = await Promise.all(clientIds.slice(index, index + batchSize).map(async (clientId) => {
         const { data: message, error } = await supabase
@@ -823,7 +837,10 @@ router.get('/previews', requireAuth, async (req, res) => {
       });
     }
     return res.json({ success: true, data });
-  } catch (error) { return res.status(500).json({ success: false, message: error.message }); }
+  } catch (error) {
+    console.error('[Telegram] /previews error:', error.message);
+    return res.status(500).json({ success: false, message: 'Could not load Telegram message previews.' });
+  }
 });
 
 router.post('/clients/:clientId/read', requireAuth, async (req, res) => {

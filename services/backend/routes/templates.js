@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { supabase, isConnected } = require('../db/supabase');
 const { requireAuth } = require('../middleware/requireAuth');
+const { requireUuidParams } = require('../middleware/validateUuid');
 const { getSupabaseConfigurationMessage } = require('../lib/supabaseErrors');
 
 function normalizedBody(body) {
@@ -30,12 +31,13 @@ router.get('/', requireAuth, async (req, res) => {
 
       const { data, error } = await supabase
         .from('message_templates')
-        .select('*')
-        .order('created_at', { ascending: true });
+        .select('id, user_id, name, cat, body, protected, created_at, updated_at')
+        .eq('user_id', ownerId)
+        .order('created_at', { ascending: true })
+        .limit(200);
       if (error) throw error;
-      const cleanData = (data || []).filter((tpl) => tpl.user_id === ownerId);
 
-      return res.json({ success: true, source: 'supabase', data: cleanData });
+      return res.json({ success: true, source: 'supabase', data: data || [] });
     }
     return res.json({
       success: true,
@@ -79,7 +81,7 @@ router.post('/', requireAuth, async (req, res) => {
 });
 
 // PATCH /api/v1/templates/:id — Update a message template
-router.patch('/:id', requireAuth, async (req, res) => {
+router.patch('/:id', requireAuth, requireUuidParams('id'), async (req, res) => {
   try {
     const templateId = String(req.params.id || '').trim();
     if (!templateId) {
@@ -110,8 +112,9 @@ router.patch('/:id', requireAuth, async (req, res) => {
         .eq('id', templateId)
         .eq('user_id', req.user.id)
         .select('*')
-        .single();
+        .maybeSingle();
       if (error) throw error;
+      if (!data) return res.status(403).json({ success: false, message: 'System or unowned templates cannot be edited.' });
       return res.json({ success: true, source: 'supabase', data });
     }
     return res.json({ success: true, source: 'demo', data: { id: templateId, ...updates } });

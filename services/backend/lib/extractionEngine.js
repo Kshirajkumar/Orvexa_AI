@@ -26,6 +26,7 @@ const { fetchWithRetry } = require('./providerRequest');
 const { downloadDocument } = require('./documentStorage');
 const { mapExtractionFields } = require('./extractionAliases');
 const { getExtractionProfileCoverage } = require('./extractionProfiles');
+const { fuseExtractionCandidates } = require('./extractionFusion');
 
 /**
  * Saves an immutable extraction version envelope via Supabase RPC.
@@ -44,6 +45,7 @@ async function saveExtractionVersion({
   fieldEvidence = {},
   fieldSourceLabels = {},
   aliasMappings = [],
+  fieldCandidates = {},
   confidenceSource = 'provider',
   validationWarnings = [],
   extractionRunId = null,
@@ -62,6 +64,7 @@ async function saveExtractionVersion({
     fieldEvidence,
     fieldSourceLabels,
     aliasMappings,
+    fieldCandidates,
     confidenceSource,
     validationWarnings,
     fileName: document.file_name,
@@ -213,6 +216,14 @@ class GeminiProviderAdapter {
       throw error;
     }
 
+    const finishReason = json.candidates?.[0]?.finishReason;
+    if (finishReason && finishReason !== 'STOP') {
+      const error = new Error('The AI extraction provider stopped before returning a complete document result.');
+      error.status = 502;
+      error.code = 'PROVIDER_OUTPUT_TRUNCATED';
+      throw error;
+    }
+
     const rawText = json.candidates?.[0]?.content?.parts?.map(part => part.text || '').join('').trim();
     const inputTokens = json.usageMetadata?.promptTokenCount || 0;
     const outputTokens = json.usageMetadata?.candidatesTokenCount || 0;
@@ -259,6 +270,10 @@ async function processDocumentExtraction({
   supabaseClient = defaultSupabase,
   extractionRunId = null,
   fieldAliases = new Map(),
+  deterministicData = {},
+  deterministicEvidence = {},
+  deterministicConfidence = {},
+  deterministicWarnings = [],
 }) {
   const docCategory = category || document.category || 'General';
   if (!SUPPORTED_EXTRACTION_CATEGORIES.includes(docCategory)) {
@@ -289,9 +304,23 @@ async function processDocumentExtraction({
     aliasMappings,
   } = parseAndValidateExtractionOutput(rawText, docCategory, fieldAliases);
 
-  const coverage = getExtractionProfileCoverage(extractedData, docCategory);
+  const fused = fuseExtractionCandidates({
+    deterministicData,
+    deterministicEvidence,
+    deterministicConfidence,
+    providerData: extractedData,
+    providerEvidence: fieldEvidence,
+    providerConfidence: fieldConfidence,
+    blockedFields: new Set(deterministicWarnings.filter(warning => warning.status === 'conflict').map(warning => warning.path)),
+  });
+  const finalData = validateExtractionData(fused.extractedData, docCategory);
+  const finalFieldEvidence = fused.fieldEvidence;
+  const finalFieldConfidence = fused.fieldConfidence;
+  const coverage = getExtractionProfileCoverage(finalData, docCategory);
   const validationWarnings = [
-    ...validateExtractedDataQuality(extractedData, docCategory),
+    ...deterministicWarnings,
+    ...fused.reviewWarnings,
+    ...validateExtractedDataQuality(finalData, docCategory),
     ...(coverage.complete ? [] : [{
       code: 'REQUIRED_FIELDS_MISSING',
       message: `The ${docCategory} extraction profile is incomplete. Missing one field from each group: ${coverage.missingGroups.map(group => group.join(' or ')).join('; ')}.`,
@@ -302,13 +331,14 @@ async function processDocumentExtraction({
   const versionResult = await saveExtractionVersion({
     userId,
     document,
-    data: extractedData,
+    data: finalData,
     category: docCategory,
     versionKind: document.current_extraction_version ? 'ai_rerun' : 'ai',
     providerScore: providerPayload?.model_overall_confidence ?? providerPayload?.accuracy_score ?? providerPayload?.confidence_score,
     providerRaw: providerPayload,
-    fieldConfidence,
-    fieldEvidence,
+    fieldConfidence: finalFieldConfidence,
+    fieldEvidence: finalFieldEvidence,
+    fieldCandidates: fused.fieldCandidates,
     fieldSourceLabels,
     aliasMappings,
     validationWarnings,
@@ -317,11 +347,15 @@ async function processDocumentExtraction({
   });
 
   return {
-    extractedData,
+    extractedData: finalData,
     docCategory,
     inputTokens,
     outputTokens,
     providerRequestId,
+    fieldEvidence: finalFieldEvidence,
+    fieldConfidence: finalFieldConfidence,
+    fieldCandidates: fused.fieldCandidates,
+    reviewWarnings: validationWarnings,
     versionResult,
   };
 }

@@ -8,8 +8,9 @@
  * - Enforces hard timeout and output buffer limits.
  */
 
-const { execFile } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { promisify } = require('node:util');
@@ -20,9 +21,12 @@ const execFileAsync = promisify(execFile);
 const WORKER_DIR = path.join(__dirname, '..', 'extraction-worker');
 const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_STDOUT_BYTES = 10 * 1024 * 1024;
+const MAX_RECONCILIATION_INPUT_BYTES = 2 * 1024 * 1024;
 const DEFAULT_PYTHON_CANDIDATES = process.platform === 'win32'
-  ? ['python', 'python3']
-  : ['/opt/venv/bin/python', 'python3', 'python'];
+  ? [path.join(WORKER_DIR, '.venv', 'Scripts', 'python.exe'), 'python', 'python3']
+  : [path.join(WORKER_DIR, '.venv', 'bin', 'python'), '/opt/venv/bin/python', 'python3', 'python'];
+
+let warmDaemonState = null; // { child, port, readyPromise }
 
 function buildIsolatedWorkerEnv(pdfPassword) {
   const safeEnv = {
@@ -50,6 +54,8 @@ function resolveFyFromAy(assessmentYear) {
 
 function mapCategoryToDocType(category) {
   switch (String(category || '').trim()) {
+    case 'GST':
+      return 'gst_invoice';
     case 'Form16':
       return 'form16_part_b';
     case 'BankStatement':
@@ -62,6 +68,14 @@ function mapCategoryToDocType(category) {
       return 'ais_json';
     case 'Notice':
       return 'notice';
+    case 'SalarySlip':
+      return 'salary_slip';
+    case 'InterestCertificate':
+      return 'interest_certificate';
+    case 'BrokerCapitalGains':
+      return 'broker_capital_gains';
+    case 'MutualFundCAS':
+      return 'mutual_fund_cas';
     default:
       return 'general';
   }
@@ -90,19 +104,121 @@ function resolvePythonBinary(explicitBinary) {
   return process.env.PYTHON_EXTRACTION_BIN || DEFAULT_PYTHON_CANDIDATES[0];
 }
 
-async function checkPythonExtractionWorker({ pythonBin = resolvePythonBinary(), timeoutMs = 5_000 } = {}) {
-  try {
-    await execFileAsync(pythonBin, ['-c', 'import shutil; import PIL, pypdfium2, pdfplumber, openpyxl, pytesseract; assert shutil.which("tesseract"), "tesseract executable is missing"'], {
-      cwd: WORKER_DIR,
-      env: buildIsolatedWorkerEnv(),
+function getPythonCandidates(explicitBinary) {
+  if (explicitBinary) return [explicitBinary];
+  if (process.env.PYTHON_EXTRACTION_BIN) return [process.env.PYTHON_EXTRACTION_BIN];
+  return [...DEFAULT_PYTHON_CANDIDATES];
+}
+
+async function checkPythonExtractionWorker({ pythonBin, timeoutMs = 15_000 } = {}) {
+  let lastUnavailable = null;
+  for (const candidate of getPythonCandidates(pythonBin)) {
+    if (path.isAbsolute(candidate) && !fs.existsSync(candidate)) continue;
+    try {
+      await execFileAsync(candidate, ['-c', 'import PIL, pypdfium2, pdfplumber, openpyxl, paddle, paddleocr, paddlex, docx'], {
+        cwd: WORKER_DIR,
+        env: buildIsolatedWorkerEnv(),
+        timeout: timeoutMs,
+        windowsHide: true,
+      });
+      return { status: 'ready', pythonBin: candidate };
+    } catch (error) {
+      const normalized = normalizeWorkerExecutionError(error);
+      lastUnavailable = { status: 'unavailable', pythonBin: candidate, code: normalized.code, message: normalized.message };
+      if (normalized.code !== 'WORKER_DEPENDENCY_MISSING' || !/Python worker is not installed/i.test(normalized.message)) break;
+    }
+  }
+  return lastUnavailable || { status: 'unavailable', pythonBin: resolvePythonBinary(pythonBin), code: 'WORKER_DEPENDENCY_MISSING', message: 'Extraction worker is unavailable.' };
+}
+
+function postJsonToDaemon(port, routePath, payload, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const body = Buffer.from(JSON.stringify(payload), 'utf8');
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port,
+      path: routePath,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': body.length,
+      },
       timeout: timeoutMs,
+    }, (res) => {
+      const chunks = [];
+      let total = 0;
+      res.on('data', (chunk) => {
+        total += chunk.length;
+        if (total > MAX_STDOUT_BYTES) {
+          req.destroy(new Error('Extraction worker output exceeded maximum size.'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on('end', () => {
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        } catch {
+          const err = new Error('Extraction worker returned invalid JSON.');
+          err.status = 502;
+          err.code = 'WORKER_INVALID_OUTPUT';
+          reject(err);
+        }
+      });
+    });
+    req.on('timeout', () => req.destroy(Object.assign(new Error('The extraction worker timed out.'), { killed: true })));
+    req.on('error', reject);
+    req.write(body);
+    req.end();
+  });
+}
+
+async function ensureWarmWorkerDaemon(pythonBin) {
+  if (warmDaemonState?.port) return warmDaemonState.port;
+  if (warmDaemonState?.readyPromise) return warmDaemonState.readyPromise;
+
+  const candidate = getPythonCandidates(pythonBin).find(c => !path.isAbsolute(c) || fs.existsSync(c)) || resolvePythonBinary(pythonBin);
+  const readyPromise = new Promise((resolve, reject) => {
+    const child = spawn(candidate, ['-m', 'extraction_worker.server', '--host', '127.0.0.1', '--port', '0'], {
+      cwd: WORKER_DIR,
+      env: { ...buildIsolatedWorkerEnv(), ORVEXA_PRELOAD_PADDLE: 'true' },
+      stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
-    return { status: 'ready', pythonBin };
-  } catch (error) {
-    const normalized = normalizeWorkerExecutionError(error);
-    return { status: 'unavailable', pythonBin, code: normalized.code, message: normalized.message };
-  }
+    warmDaemonState = { child, port: null, readyPromise };
+    let buffer = '';
+    const timer = setTimeout(() => {
+      child.kill();
+      warmDaemonState = null;
+      reject(new Error('Warm extraction daemon timed out during startup.'));
+    }, 60_000);
+    child.stdout.on('data', (chunk) => {
+      buffer += chunk.toString('utf8');
+      const nl = buffer.indexOf('\n');
+      if (nl >= 0) {
+        clearTimeout(timer);
+        try {
+          const info = JSON.parse(buffer.slice(0, nl));
+          warmDaemonState = { child, port: info.port, readyPromise: null };
+          resolve(info.port);
+        } catch (err) {
+          warmDaemonState = null;
+          reject(err);
+        }
+      }
+    });
+    child.once('exit', () => {
+      clearTimeout(timer);
+      warmDaemonState = null;
+    });
+    child.once('error', (err) => {
+      clearTimeout(timer);
+      warmDaemonState = null;
+      reject(err);
+    });
+  });
+  warmDaemonState = { child: null, port: null, readyPromise };
+  return readyPromise;
 }
 
 /**
@@ -117,7 +233,7 @@ async function runPythonExtractionWorker({
   assessmentYear = '2026-27',
   category = 'General',
   pdfPassword,
-  pythonBin = resolvePythonBinary(),
+  pythonBin,
   timeoutMs = DEFAULT_TIMEOUT_MS,
 }) {
   if (!Buffer.isBuffer(buffer) || !buffer.length) {
@@ -133,11 +249,25 @@ async function runPythonExtractionWorker({
   }
 
   const safeName = path.basename(String(fileName || 'document.bin')).replace(/[^a-zA-Z0-9._-]/g, '_') || 'document.bin';
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orvexa-extract-'));
+  const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'orvexa-extract-'));
   const tempFilePath = path.join(tempDir, safeName);
 
   try {
-    fs.writeFileSync(tempFilePath, buffer);
+    await fs.promises.writeFile(tempFilePath, buffer);
+    if (process.env.EXTRACTION_WARM_DAEMON === 'true' && !pythonBin) {
+      const port = await ensureWarmWorkerDaemon(pythonBin);
+      return await postJsonToDaemon(port, '/extract', {
+        input_path: tempFilePath,
+        doc_id: String(docId),
+        client_id: String(clientId),
+        firm_id: String(firmId),
+        fy: resolveFyFromAy(assessmentYear),
+        ay: String(assessmentYear || '2026-27'),
+        doc_type: mapCategoryToDocType(category),
+        pdf_password: pdfPassword || null,
+      }, timeoutMs);
+    }
+
     const args = [
       '-m',
       'extraction_worker.cli',
@@ -157,13 +287,26 @@ async function runPythonExtractionWorker({
       mapCategoryToDocType(category),
     ];
 
-    const { stdout } = await execFileAsync(pythonBin, args, {
-      cwd: WORKER_DIR,
-      env: buildIsolatedWorkerEnv(pdfPassword),
-      timeout: timeoutMs,
-      maxBuffer: MAX_STDOUT_BYTES,
-      windowsHide: true,
-    });
+    let stdout;
+    let lastError = null;
+    for (const candidate of getPythonCandidates(pythonBin)) {
+      if (path.isAbsolute(candidate) && !fs.existsSync(candidate)) continue;
+      try {
+        ({ stdout } = await execFileAsync(candidate, args, {
+          cwd: WORKER_DIR,
+          env: buildIsolatedWorkerEnv(pdfPassword),
+          timeout: timeoutMs,
+          maxBuffer: MAX_STDOUT_BYTES,
+          windowsHide: true,
+        }));
+        break;
+      } catch (error) {
+        lastError = error;
+        const normalized = normalizeWorkerExecutionError(error);
+        if (normalized.code !== 'WORKER_DEPENDENCY_MISSING' || !/Python worker is not installed/i.test(normalized.message)) break;
+      }
+    }
+    if (lastError && stdout === undefined) throw lastError;
 
     try {
       return JSON.parse(stdout);
@@ -177,7 +320,65 @@ async function runPythonExtractionWorker({
     if (error.status) throw error;
     throw normalizeWorkerExecutionError(error);
   } finally {
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    await fs.promises.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function runPythonReconciliationWorker({
+  documents,
+  fy,
+  profilePan = null,
+  profileName = null,
+  pythonBin,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+}) {
+  const payload = { documents, fy, profile_pan: profilePan, profile_name: profileName };
+  const serialized = JSON.stringify(payload);
+  if (Buffer.byteLength(serialized, 'utf8') > MAX_RECONCILIATION_INPUT_BYTES) {
+    const error = new Error('The reconciliation input is too large to process safely.');
+    error.status = 413;
+    error.code = 'RECONCILIATION_INPUT_TOO_LARGE';
+    throw error;
+  }
+  const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'orvexa-reconcile-'));
+  const inputPath = path.join(tempDir, 'case.json');
+  try {
+    await fs.promises.writeFile(inputPath, serialized, { encoding: 'utf8', flag: 'wx' });
+    const args = ['-m', 'extraction_worker.reconciler_cli', '--input', inputPath];
+    let stdout;
+    let lastError = null;
+    for (const candidate of getPythonCandidates(pythonBin)) {
+      try {
+        ({ stdout } = await execFileAsync(candidate, args, {
+          cwd: WORKER_DIR,
+          env: buildIsolatedWorkerEnv(),
+          timeout: timeoutMs,
+          maxBuffer: MAX_STDOUT_BYTES,
+          windowsHide: true,
+        }));
+        break;
+      } catch (error) {
+        lastError = error;
+        const normalized = normalizeWorkerExecutionError(error);
+        if (normalized.code !== 'WORKER_DEPENDENCY_MISSING' || !/Python worker is not installed/i.test(normalized.message)) break;
+      }
+    }
+    if (lastError && stdout === undefined) throw lastError;
+    try {
+      const result = JSON.parse(stdout);
+      if (!result || !Array.isArray(result.findings)) throw new Error('Invalid reconciliation result.');
+      return result;
+    } catch {
+      const error = new Error('The reconciliation worker returned invalid JSON.');
+      error.status = 502;
+      error.code = 'RECONCILIATION_INVALID_OUTPUT';
+      throw error;
+    }
+  } catch (error) {
+    if (error.status) throw error;
+    throw normalizeWorkerExecutionError(error);
+  } finally {
+    await fs.promises.rm(tempDir, { recursive: true, force: true }).catch(() => {});
   }
 }
 
@@ -188,6 +389,7 @@ function canonicalResultToExtractionPayload(workerResult, category = 'General') 
   const extractedData = {};
   const fieldEvidence = {};
   const fieldConfidence = {};
+  const fieldCandidates = {};
   const reviewWarnings = [];
   const properties = EXTRACTION_SCHEMAS[category]?.properties || {};
 
@@ -208,7 +410,27 @@ function canonicalResultToExtractionPayload(workerResult, category = 'General') 
     else if (category === 'BankStatement' && field === 'rows') field = 'transactions';
 
     if (Object.prototype.hasOwnProperty.call(properties, field)) {
-      extractedData[field] = rec.value;
+      const candidate = {
+        value: rec.value,
+        method: rec.method || null,
+        confidence: rec.ocr_confidence ?? rec.map_confidence ?? null,
+        source: rec.source || null,
+      };
+      const prior = fieldCandidates[field] || [];
+      const distinct = prior.some(item => JSON.stringify(item.value) !== JSON.stringify(rec.value));
+      fieldCandidates[field] = [...prior, candidate];
+      if (distinct) {
+        delete extractedData[field];
+        reviewWarnings.push({
+          path: field,
+          code: 'FIELD_CONFLICT',
+          message: `Deterministic extraction found conflicting values for ${field}; manual review is required.`,
+          status: 'conflict',
+          candidates: fieldCandidates[field],
+        });
+      } else if (!Object.prototype.hasOwnProperty.call(extractedData, field)) {
+        extractedData[field] = rec.value;
+      }
     } else if (Object.prototype.hasOwnProperty.call(properties, 'official_sections')) {
       extractedData.official_sections = {
         ...(extractedData.official_sections || {}),
@@ -261,6 +483,7 @@ function canonicalResultToExtractionPayload(workerResult, category = 'General') 
     fieldEvidence,
     fieldConfidence,
     reviewWarnings,
+    fieldCandidates,
   };
 }
 
@@ -270,7 +493,9 @@ module.exports = {
   mapCategoryToDocType,
   normalizeWorkerExecutionError,
   resolvePythonBinary,
+  getPythonCandidates,
   checkPythonExtractionWorker,
   resolveFyFromAy,
   runPythonExtractionWorker,
+  runPythonReconciliationWorker,
 };

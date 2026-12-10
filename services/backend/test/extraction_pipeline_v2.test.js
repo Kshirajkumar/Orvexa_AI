@@ -28,9 +28,12 @@ test('extraction_pipeline_v2.sql defines tenant-scoped job queue, lease-expiry r
   assert.match(sql, /CREATE OR REPLACE FUNCTION public\.requeue_password_extraction_job/i);
   assert.match(sql, /CREATE OR REPLACE FUNCTION public\.cleanup_expired_document_passwords/i);
   assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.reconciliation_jobs[\s\S]*retry_count INTEGER[\s\S]*dead_letter_reason TEXT/i);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.reconciliation_results[\s\S]*findings JSONB/i);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.claim_reconciliation_job/i);
   assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.document_password_secrets/i);
   assert.match(sql, /REVOKE ALL ON FUNCTION public\.claim_extraction_job\(TEXT, INTEGER\) FROM PUBLIC, anon, authenticated/i);
   assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.claim_extraction_job\(TEXT, INTEGER\) TO service_role/i);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.claim_reconciliation_job\(UUID, UUID, TEXT, TEXT, INTEGER\) TO service_role/i);
   assert.match(sql, /REVOKE ALL ON FUNCTION public\.complete_extraction_job\(UUID, BIGINT, TEXT, TEXT, TEXT, TEXT\) FROM PUBLIC, anon, authenticated/i);
   assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.complete_extraction_job\(UUID, BIGINT, TEXT, TEXT, TEXT, TEXT\) TO service_role/i);
   assert.match(sql, /REVOKE ALL ON FUNCTION public\.requeue_password_extraction_job\(UUID, UUID\) FROM PUBLIC, anon, authenticated/i);

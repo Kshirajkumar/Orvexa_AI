@@ -43,13 +43,13 @@ async function requireClientPortalAuth(req, res, next) {
       });
     }
 
-    const { data: deletionState, error: deletionStateError } = await supabase
+    const { data: clientRecord, error: clientError } = await supabase
       .from('clients')
-      .select('deletion_requested_at')
+      .select('id, name, email, user_id, status, deletion_requested_at')
       .eq('id', access.client_id)
       .maybeSingle();
-    if (deletionStateError) throw deletionStateError;
-    if (deletionState?.deletion_requested_at) {
+    if (clientError) throw clientError;
+    if (clientRecord?.deletion_requested_at) {
       return res.status(403).json({
         success: false,
         code: 'client_deleted',
@@ -69,14 +69,7 @@ async function requireClientPortalAuth(req, res, next) {
       return res.status(403).json({ success: false, code: 'portal_access_revoked', message: 'Your client portal email no longer matches the practice record. You have been signed out; contact your CA.' });
     }
 
-    const { data: client, error: clientError } = await supabase
-      .from('clients')
-      .select('id, name, email, user_id, status')
-      .eq('id', access.client_id)
-      .eq('status', 'Active')
-      .is('deletion_requested_at', null)
-      .maybeSingle();
-    if (clientError) throw clientError;
+    const client = clientRecord && clientRecord.status === 'Active' ? clientRecord : null;
     if (!client) {
       return res.status(403).json({
         success: false,
