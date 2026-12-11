@@ -27,7 +27,7 @@ function assessmentYearToFy(assessmentYear) {
   return `${Number(match[1]) - 1}-${String(Number(match[1]) % 100).padStart(2, '0')}`;
 }
 
-async function enqueueExtractionJob({ firmId, document, category }) {
+async function enqueueExtractionJob({ firmId, document, category, preferLocalOpenRouter = false }) {
   if (!isConnected || !supabase) {
     const error = new Error('Durable extraction queue requires the configured cloud database.');
     error.status = 503;
@@ -42,20 +42,21 @@ async function enqueueExtractionJob({ firmId, document, category }) {
     doc_sha256: getDocumentDigest(document),
     pipeline_version: PIPELINE_VERSION,
     stage: 'EXTRACT',
-    config_hash: getConfigHash({ category }),
+    config_hash: getConfigHash({ category, preferLocalOpenRouter }),
     status: 'queued',
   };
   const { data, error } = await supabase.from('extraction_jobs')
     .insert(payload)
-    .select('id, document_id, status, attempt_id, retry_count, created_at')
+    .select('id, document_id, doc_sha256, status, attempt_id, retry_count, created_at')
     .single();
   if (!error) return data;
   if (error.code !== '23505') throw error;
 
   const { data: existing, error: lookupError } = await supabase.from('extraction_jobs')
-    .select('id, document_id, status, attempt_id, retry_count, created_at')
+    .select('id, document_id, doc_sha256, status, attempt_id, retry_count, created_at')
     .eq('firm_id', firmId)
     .eq('document_id', document.id)
+    .eq('doc_sha256', payload.doc_sha256)
     .eq('pipeline_version', PIPELINE_VERSION)
     .eq('stage', 'EXTRACT')
     .eq('config_hash', payload.config_hash)
@@ -89,15 +90,40 @@ function getCompletionForResponse(response) {
   if (response.statusCode >= 500) {
     return { status: 'failed_retryable', message: body.message || 'Extraction worker request failed.' };
   }
+  if (response.statusCode >= 400) {
+    return { status: 'dead_letter', message: body.message || 'Extraction reached a terminal review state.' };
+  }
   return {
     status: 'completed',
-    message: response.statusCode >= 400 ? body.message || 'Extraction reached a terminal review state.' : null,
+    message: null,
   };
 }
 
 async function processExtractionQueueJob(job, { processRequest, workerId, supabaseClient = supabase }) {
   if (!job || typeof processRequest !== 'function') throw new Error('A queue job processor is required.');
   const response = createWorkerResponse();
+  let leaseRenewal = null;
+  const renewLease = () => {
+    if (leaseRenewal) return leaseRenewal;
+    leaseRenewal = (async () => {
+      try {
+        const { data, error } = await supabaseClient.rpc('renew_extraction_job', {
+          p_job_id: job.id,
+          p_attempt_id: job.attempt_id,
+          p_lease_seconds: DEFAULT_LEASE_SECONDS,
+        });
+        if (error) throw error;
+        if (!data) throw new Error('Lease renewal returned no active job.');
+      } catch (error) {
+        console.error(`[Extraction Queue] Lease renewal failed for job ${job.id}:`, error.message);
+      } finally {
+        leaseRenewal = null;
+      }
+    })();
+    return leaseRenewal;
+  };
+  const leaseTimer = setInterval(() => { void renewLease(); }, 60_000);
+  leaseTimer.unref?.();
   try {
     await processRequest({
       user: { id: job.firm_id },
@@ -111,6 +137,8 @@ async function processExtractionQueueJob(job, { processRequest, workerId, supaba
     console.error(`[Extraction Queue] Processor ${workerId} failed for job ${job.id}:`, error.message);
   }
   const completion = getCompletionForResponse(response);
+  clearInterval(leaseTimer);
+  if (leaseRenewal) await leaseRenewal;
   const { data, error } = await supabaseClient.rpc('complete_extraction_job', {
     p_job_id: job.id,
     p_attempt_id: job.attempt_id,

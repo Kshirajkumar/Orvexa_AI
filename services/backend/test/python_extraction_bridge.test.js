@@ -7,6 +7,7 @@ const {
   normalizeWorkerExecutionError,
   resolvePythonBinary,
   runPythonExtractionWorker,
+  withWarmDaemonLock,
 } = require('../lib/pythonExtractionBridge');
 
 test('missing Pillow is reported as an actionable non-retryable worker dependency error', () => {
@@ -66,11 +67,27 @@ test('buildIsolatedWorkerEnv strips Supabase, database, and AI secrets', () => {
     assert.equal(env.SUPABASE_URL, undefined);
     assert.equal(env.SUPABASE_SECRET_KEY, undefined);
     assert.equal(env.GEMINI_API_KEY, undefined);
+    assert.notEqual(env.ORVEXA_WORKER_ALLOWED_ROOT, require('node:os').tmpdir());
   } finally {
     if (prevUrl === undefined) delete process.env.SUPABASE_URL; else process.env.SUPABASE_URL = prevUrl;
     if (prevKey === undefined) delete process.env.SUPABASE_SECRET_KEY; else process.env.SUPABASE_SECRET_KEY = prevKey;
     if (prevGem === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = prevGem;
   }
+});
+
+test('warm extraction daemon requests are serialized to isolate timeout recovery', async () => {
+  const order = [];
+  const first = withWarmDaemonLock(async () => {
+    order.push('first-start');
+    await new Promise(resolve => setTimeout(resolve, 10));
+    order.push('first-end');
+  });
+  const second = withWarmDaemonLock(async () => {
+    order.push('second-start');
+    order.push('second-end');
+  });
+  await Promise.all([first, second]);
+  assert.deepEqual(order, ['first-start', 'first-end', 'second-start', 'second-end']);
 });
 
 test('PDF password is passed only as a bounded one-run worker environment value', async () => {

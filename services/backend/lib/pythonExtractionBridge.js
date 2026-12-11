@@ -9,6 +9,7 @@
  */
 
 const { execFile, spawn } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
@@ -22,16 +23,32 @@ const WORKER_DIR = path.join(__dirname, '..', 'extraction-worker');
 const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_STDOUT_BYTES = 10 * 1024 * 1024;
 const MAX_RECONCILIATION_INPUT_BYTES = 2 * 1024 * 1024;
+const WORKER_TEMP_ROOT = path.join(os.tmpdir(), `orvexa-worker-${process.pid}-${crypto.randomBytes(16).toString('hex')}`);
 const DEFAULT_PYTHON_CANDIDATES = process.platform === 'win32'
   ? [path.join(WORKER_DIR, '.venv', 'Scripts', 'python.exe'), 'python', 'python3']
   : [path.join(WORKER_DIR, '.venv', 'bin', 'python'), '/opt/venv/bin/python', 'python3', 'python'];
 
-let warmDaemonState = null; // { child, port, readyPromise }
+let warmDaemonState = null; // { child, port, readyPromise, token }
+let warmDaemonTail = Promise.resolve();
+
+async function withWarmDaemonLock(operation) {
+  const previous = warmDaemonTail;
+  let release;
+  warmDaemonTail = new Promise((resolve) => { release = resolve; });
+  await previous;
+  try {
+    return await operation();
+  } finally {
+    release();
+  }
+}
 
 function buildIsolatedWorkerEnv(pdfPassword) {
   const safeEnv = {
     PYTHONUTF8: '1',
     PYTHONIOENCODING: 'utf-8',
+    ORVEXA_WORKER_TOKEN: crypto.randomBytes(32).toString('hex'),
+    ORVEXA_WORKER_ALLOWED_ROOT: WORKER_TEMP_ROOT,
   };
   for (const key of [
     'PATH', 'Path', 'SYSTEMROOT', 'SystemRoot', 'TEMP', 'TMP', 'HOME',
@@ -42,6 +59,19 @@ function buildIsolatedWorkerEnv(pdfPassword) {
   if (typeof pdfPassword === 'string' && pdfPassword.length > 0) safeEnv.ORVEXA_PDF_PASSWORD = pdfPassword;
   return safeEnv;
 }
+
+async function createWorkerTempDir(prefix) {
+  await fs.promises.mkdir(WORKER_TEMP_ROOT, { recursive: true, mode: 0o700 });
+  return fs.promises.mkdtemp(path.join(WORKER_TEMP_ROOT, prefix));
+}
+
+process.once('exit', () => {
+  try {
+    fs.rmSync(WORKER_TEMP_ROOT, { recursive: true, force: true });
+  } catch (error) {
+    console.error('[Extraction Worker] Could not remove its private temporary directory:', error.message);
+  }
+});
 
 function resolveFyFromAy(assessmentYear) {
   const match = String(assessmentYear || '').trim().match(/^(\d{4})-(\d{2})$/);
@@ -131,7 +161,7 @@ async function checkPythonExtractionWorker({ pythonBin, timeoutMs = 15_000 } = {
   return lastUnavailable || { status: 'unavailable', pythonBin: resolvePythonBinary(pythonBin), code: 'WORKER_DEPENDENCY_MISSING', message: 'Extraction worker is unavailable.' };
 }
 
-function postJsonToDaemon(port, routePath, payload, timeoutMs) {
+function postJsonToDaemon(port, routePath, payload, timeoutMs, token) {
   return new Promise((resolve, reject) => {
     const body = Buffer.from(JSON.stringify(payload), 'utf8');
     const req = http.request({
@@ -142,6 +172,7 @@ function postJsonToDaemon(port, routePath, payload, timeoutMs) {
       headers: {
         'Content-Type': 'application/json',
         'Content-Length': body.length,
+        'X-ORVEXA-Worker-Token': token,
       },
       timeout: timeoutMs,
     }, (res) => {
@@ -178,47 +209,65 @@ async function ensureWarmWorkerDaemon(pythonBin) {
   if (warmDaemonState?.readyPromise) return warmDaemonState.readyPromise;
 
   const candidate = getPythonCandidates(pythonBin).find(c => !path.isAbsolute(c) || fs.existsSync(c)) || resolvePythonBinary(pythonBin);
+  const token = crypto.randomBytes(32).toString('hex');
+  let resolveReady;
+  let rejectReady;
   const readyPromise = new Promise((resolve, reject) => {
-    const child = spawn(candidate, ['-m', 'extraction_worker.server', '--host', '127.0.0.1', '--port', '0'], {
-      cwd: WORKER_DIR,
-      env: { ...buildIsolatedWorkerEnv(), ORVEXA_PRELOAD_PADDLE: 'true' },
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
-    warmDaemonState = { child, port: null, readyPromise };
-    let buffer = '';
-    const timer = setTimeout(() => {
-      child.kill();
-      warmDaemonState = null;
-      reject(new Error('Warm extraction daemon timed out during startup.'));
-    }, 60_000);
-    child.stdout.on('data', (chunk) => {
-      buffer += chunk.toString('utf8');
-      const nl = buffer.indexOf('\n');
-      if (nl >= 0) {
-        clearTimeout(timer);
-        try {
-          const info = JSON.parse(buffer.slice(0, nl));
-          warmDaemonState = { child, port: info.port, readyPromise: null };
-          resolve(info.port);
-        } catch (err) {
-          warmDaemonState = null;
-          reject(err);
-        }
-      }
-    });
-    child.once('exit', () => {
-      clearTimeout(timer);
-      warmDaemonState = null;
-    });
-    child.once('error', (err) => {
-      clearTimeout(timer);
-      warmDaemonState = null;
-      reject(err);
-    });
+    resolveReady = resolve;
+    rejectReady = reject;
   });
-  warmDaemonState = { child: null, port: null, readyPromise };
+  const child = spawn(candidate, ['-m', 'extraction_worker.server', '--host', '127.0.0.1', '--port', '0'], {
+    cwd: WORKER_DIR,
+    env: { ...buildIsolatedWorkerEnv(), ORVEXA_WORKER_TOKEN: token, ORVEXA_PRELOAD_PADDLE: 'true' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  const startingState = { child, port: null, readyPromise, token };
+  warmDaemonState = startingState;
+  let buffer = '';
+  let ready = false;
+  const timer = setTimeout(() => {
+    child.kill();
+    if (warmDaemonState === startingState) warmDaemonState = null;
+    rejectReady(new Error('Warm extraction daemon timed out during startup.'));
+  }, 60_000);
+  child.stdout.on('data', (chunk) => {
+    if (ready) return;
+    buffer += chunk.toString('utf8');
+    const nl = buffer.indexOf('\n');
+    if (nl < 0) return;
+    clearTimeout(timer);
+    try {
+      const info = JSON.parse(buffer.slice(0, nl));
+      if (!Number.isInteger(info.port) || info.port < 1 || info.port > 65535) {
+        throw new Error('Warm extraction daemon returned an invalid port.');
+      }
+      ready = true;
+      warmDaemonState = { child, port: info.port, readyPromise: null, token };
+      resolveReady(info.port);
+    } catch (error) {
+      child.kill();
+      if (warmDaemonState === startingState) warmDaemonState = null;
+      rejectReady(error);
+    }
+  });
+  child.once('exit', (code, signal) => {
+    clearTimeout(timer);
+    if (warmDaemonState?.child === child) warmDaemonState = null;
+    if (!ready) rejectReady(new Error(`Warm extraction daemon exited before readiness (code ${code}, signal ${signal || 'none'}).`));
+  });
+  child.once('error', (error) => {
+    clearTimeout(timer);
+    if (warmDaemonState?.child === child) warmDaemonState = null;
+    rejectReady(error);
+  });
   return readyPromise;
+}
+
+function stopWarmWorkerDaemon() {
+  const child = warmDaemonState?.child;
+  warmDaemonState = null;
+  if (child && !child.killed) child.kill();
 }
 
 /**
@@ -249,23 +298,37 @@ async function runPythonExtractionWorker({
   }
 
   const safeName = path.basename(String(fileName || 'document.bin')).replace(/[^a-zA-Z0-9._-]/g, '_') || 'document.bin';
-  const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'orvexa-extract-'));
+  const tempDir = await createWorkerTempDir('extract-');
   const tempFilePath = path.join(tempDir, safeName);
+  const usingWarmDaemon = process.env.EXTRACTION_WARM_DAEMON === 'true' && !pythonBin;
 
   try {
     await fs.promises.writeFile(tempFilePath, buffer);
-    if (process.env.EXTRACTION_WARM_DAEMON === 'true' && !pythonBin) {
-      const port = await ensureWarmWorkerDaemon(pythonBin);
-      return await postJsonToDaemon(port, '/extract', {
-        input_path: tempFilePath,
-        doc_id: String(docId),
-        client_id: String(clientId),
-        firm_id: String(firmId),
-        fy: resolveFyFromAy(assessmentYear),
-        ay: String(assessmentYear || '2026-27'),
-        doc_type: mapCategoryToDocType(category),
-        pdf_password: pdfPassword || null,
-      }, timeoutMs);
+    if (usingWarmDaemon) {
+      return await withWarmDaemonLock(async () => {
+        const port = await ensureWarmWorkerDaemon(pythonBin);
+        const token = warmDaemonState?.token;
+        if (!token) throw new Error('Warm extraction daemon is missing its authentication token.');
+        try {
+          return await postJsonToDaemon(port, '/extract', {
+            input_path: tempFilePath,
+            doc_id: String(docId),
+            client_id: String(clientId),
+            firm_id: String(firmId),
+            fy: resolveFyFromAy(assessmentYear),
+            ay: String(assessmentYear || '2026-27'),
+            doc_type: mapCategoryToDocType(category),
+            pdf_password: pdfPassword || null,
+          }, timeoutMs, token);
+        } catch (error) {
+          if (error?.killed && warmDaemonState?.child) {
+            const timedOutChild = warmDaemonState.child;
+            timedOutChild.kill();
+            if (warmDaemonState?.child === timedOutChild) warmDaemonState = null;
+          }
+          throw error;
+        }
+      });
     }
 
     const args = [
@@ -340,7 +403,7 @@ async function runPythonReconciliationWorker({
     error.code = 'RECONCILIATION_INPUT_TOO_LARGE';
     throw error;
   }
-  const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'orvexa-reconcile-'));
+  const tempDir = await createWorkerTempDir('reconcile-');
   const inputPath = path.join(tempDir, 'case.json');
   try {
     await fs.promises.writeFile(inputPath, serialized, { encoding: 'utf8', flag: 'wx' });
@@ -495,6 +558,8 @@ module.exports = {
   resolvePythonBinary,
   getPythonCandidates,
   checkPythonExtractionWorker,
+  stopWarmWorkerDaemon,
+  withWarmDaemonLock,
   resolveFyFromAy,
   runPythonExtractionWorker,
   runPythonReconciliationWorker,

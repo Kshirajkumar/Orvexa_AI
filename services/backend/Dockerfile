@@ -48,4 +48,4 @@ USER 10001
 
 EXPOSE 5000
 HEALTHCHECK --interval=30s --timeout=8s --start-period=45s --retries=3 CMD node -e "require('http').get('http://127.0.0.1:5000/api/v1/health/ready', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"
-CMD ["npm", "start"]
+CMD sh -c "freshclam --daemon --config-file=/etc/clamav/freshclam.conf >/dev/null 2>&1 || true; clamd --foreground=true >/dev/null 2>&1 & exec npm start"

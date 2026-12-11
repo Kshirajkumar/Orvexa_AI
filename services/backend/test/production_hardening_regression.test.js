@@ -5,6 +5,8 @@ process.env.SUPABASE_SECRET_KEY = 'sb_secret_production_hardening_test_key';
 const { normalizeWhatsAppDigits, findUniquePhoneMatch } = require('../lib/whatsappMatching');
 const { matchesFileSignature, sanitizeCsvFormulaBuffer } = require('../lib/fileValidation');
 const { normalizeSurveySubmission } = require('../routes/websiteSubmissions');
+const fs = require('node:fs');
+const path = require('node:path');
 
 test('WhatsApp digit normalization preserves 10-digit numbers starting with 91 and strips +91/0 prefixes', () => {
   assert.equal(normalizeWhatsAppDigits('9123456789'), '9123456789');
@@ -20,7 +22,7 @@ test('WhatsApp digit normalization preserves 10-digit numbers starting with 91 a
   assert.equal(findUniquePhoneMatch([...clients, { id: 'c3', name: 'Dup', phone: '9123456789' }], '919123456789'), null);
 });
 
-test('shared file validation rejects macro-enabled office files and neutralizes CSV formula prefixes', () => {
+test('shared file validation rejects macro-enabled office files and preserves numeric CSV values', () => {
   const safeXlsx = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('xl/workbook.xml')]);
   const macroXlsx = Buffer.concat([safeXlsx, Buffer.from('vbaProject.bin')]);
   assert.equal(matchesFileSignature('XLSX', safeXlsx), true);
@@ -29,6 +31,50 @@ test('shared file validation rejects macro-enabled office files and neutralizes 
   const csvInput = Buffer.from('Name,Formula,Quoted,Safe\nAlice,=HYPERLINK("https://evil"),"+1+1",100\n', 'utf8');
   const csvSanitized = sanitizeCsvFormulaBuffer(csvInput).toString('utf8');
   assert.equal(csvSanitized, 'Name,Formula,Quoted,Safe\nAlice,\'=HYPERLINK("https://evil"),"\'+1+1",100\n');
+
+  assert.equal(sanitizeCsvFormulaBuffer(Buffer.from('Amount\n-500.00\n')).toString('utf8'),
+    'Amount\n-500.00\n');
+  assert.equal(sanitizeCsvFormulaBuffer(Buffer.from('Amount\n"-500.00"\n')).toString('utf8'),
+    'Amount\n"-500.00"\n');
+  assert.equal(Buffer.from('Amount\n-500.00\n').toString('utf8'), 'Amount\n-500.00\n');
+});
+
+test('CSV uploads preserve original bytes and document downloads sanitize spreadsheet formulas', () => {
+  const documentsSource = fs.readFileSync(path.join(__dirname, '../routes/documents.js'), 'utf8');
+  const portalSource = fs.readFileSync(path.join(__dirname, '../routes/clientPortal.js'), 'utf8');
+  assert.equal((documentsSource.match(/sanitizeCsvFormulaBuffer\(rawBuffer\)/g) || []).length, 2);
+  assert.doesNotMatch(documentsSource, /safeBuffer\s*=\s*normalizedFileType\s*===\s*'CSV'/);
+  assert.doesNotMatch(portalSource, /sanitizeCsvFormulaBuffer/);
+});
+
+test('operational hardening includes shutdown hooks, short ownership cache, and ClamAV startup', () => {
+  const indexSource = fs.readFileSync(path.join(__dirname, '../index.js'), 'utf8');
+  const ownershipSource = fs.readFileSync(path.join(__dirname, '../lib/ownership.js'), 'utf8');
+  const dockerSource = fs.readFileSync(path.join(__dirname, '../Dockerfile'), 'utf8');
+  assert.match(indexSource, /SIGTERM/);
+  assert.match(indexSource, /stopExtractionQueueWorker/);
+  assert.match(indexSource, /stopWarmWorkerDaemon/);
+  assert.match(indexSource, /unhandledRejection/);
+  assert.match(indexSource, /uncaughtException/);
+  assert.doesNotMatch(indexSource, /catch\s*\{\s*\}/);
+  assert.match(ownershipSource, /OWNERSHIP_CACHE_TTL_MS = 5_000/);
+  assert.match(dockerSource, /clamd --foreground=true/);
+});
+
+test('sensitive database RPCs are executable only by the backend service role', () => {
+  const grants = fs.readFileSync(path.join(__dirname, '../db/hotfix_definer_execute_grants.sql'), 'utf8')
+    .replace(/\r\n/g, '\n');
+  const functions = [
+    'get_telegram_client_previews(UUID, INTEGER)',
+    'get_deadlines_summary(UUID)',
+    'increment_email_otp_attempt(UUID, INTEGER)',
+    'consume_account_deletion_nonce(TEXT, UUID, TIMESTAMPTZ)',
+  ];
+  for (const signature of functions) {
+    assert.ok(grants.includes(`REVOKE ALL ON FUNCTION public.${signature}`));
+    assert.ok(grants.includes(`FROM PUBLIC, anon, authenticated;`));
+    assert.ok(grants.includes(`GRANT EXECUTE ON FUNCTION public.${signature}\n  TO service_role;`));
+  }
 });
 
 test('survey normalizer accepts structured ResearchForm object fields while rejecting arbitrary objects elsewhere', () => {

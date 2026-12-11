@@ -148,6 +148,7 @@ test('async extraction uses the durable queue and exposes owner-scoped job statu
   assert.match(routeSource, /EXTRACTION_ASYNC_ENABLED/);
   assert.match(routeSource, /enqueueExtractionJob/);
   assert.match(routeSource, /router\.get\('\/jobs\/:jobId'/);
+  assert.match(routeSource, /router\.post\('\/jobs\/:jobId\/retry'/);
   assert.match(routeSource, /\.eq\('firm_id', req\.user\.id\)/);
 });
 

@@ -344,7 +344,8 @@ test('keepAliveService handles HTTP errors, non-HTTPS redirects, query redaction
       setInterval: () => ({ unref() {} }),
       clearInterval: () => {},
       setTimeout: () => ({ unref() {} }),
-      clearTimeout: () => {}
+      clearTimeout: () => {},
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms))
     },
     fetchImpl: async (url) => {
       if (url.startsWith('https://status.getorvexa.in/')) {

@@ -37,7 +37,7 @@ AS $$
   LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 200), 500));
 $$;
 
-REVOKE ALL ON FUNCTION public.get_telegram_client_previews(UUID, INTEGER) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.get_telegram_client_previews(UUID, INTEGER) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.get_telegram_client_previews(UUID, INTEGER) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.get_deadlines_summary(
@@ -67,5 +67,5 @@ AS $$
     AND c.deletion_requested_at IS NULL;
 $$;
 
-REVOKE ALL ON FUNCTION public.get_deadlines_summary(UUID) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.get_deadlines_summary(UUID) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.get_deadlines_summary(UUID) TO service_role;

@@ -319,3 +319,59 @@ test('Client portal invite returns 503 and access degrades gracefully when CLIEN
   assert.equal(accessBody.data.portalLink, null);
   assert.match(accessBody.data.warning, /CLIENT_PORTAL_URL/i);
 });
+
+test('Client portal access reports database setup failures instead of a transient connection delay', async (t) => {
+  const oldFrom = database.supabase.from;
+  const oldGetUser = database.supabase.auth.getUser;
+  database.supabase.auth.getUser = async () => ({
+    data: { user: { id: 'ca-user-1', app_metadata: { role: 'ca' } } },
+    error: null,
+  });
+  database.supabase.from = (table) => {
+    if (table === 'clients') {
+      return {
+        select: () => ({
+          eq: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'client-1', name: 'Acme', email: 'client@example.com', status: 'Active' },
+                error: null,
+              }),
+            }),
+          }),
+        }),
+      };
+    }
+    if (table === 'client_portal_access') {
+      return {
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({
+              data: null,
+              error: { code: 'PGRST205', message: "Could not find the table 'public.client_portal_access' in the schema cache" },
+            }),
+          }),
+        }),
+      };
+    }
+    throw new Error(`Unexpected table ${table}`);
+  };
+
+  const app = express();
+  app.use('/api/v1/client-portal', clientPortalRouter);
+  const server = app.listen(0);
+
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    database.supabase.from = oldFrom;
+    database.supabase.auth.getUser = oldGetUser;
+  });
+
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/v1/client-portal/clients/client-1/access`, {
+    headers: { Authorization: 'Bearer valid-token' },
+  });
+  assert.equal(response.status, 503);
+  const body = await response.json();
+  assert.match(body.message, /database setup or permissions/i);
+  assert.doesNotMatch(body.message, /try again in a few seconds/i);
+});

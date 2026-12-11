@@ -501,6 +501,47 @@ router.get('/jobs/:jobId', async (req, res) => {
   }
 });
 
+router.post('/jobs/:jobId/retry', async (req, res) => {
+  if (!isConnected || !supabase) {
+    return res.status(503).json({ success: false, message: 'Extraction job retry requires the cloud database.' });
+  }
+  if (!REVIEW_SESSION_UUID.test(req.params.jobId)) {
+    return res.status(400).json({ success: false, message: 'A valid extraction job ID is required.' });
+  }
+  try {
+    const { data: existing, error: lookupError } = await supabase.from('extraction_jobs')
+      .select('id, status')
+      .eq('id', req.params.jobId)
+      .eq('firm_id', req.user.id)
+      .maybeSingle();
+    if (lookupError) throw lookupError;
+    if (!existing) return res.status(404).json({ success: false, message: 'Extraction job not found.' });
+    if (existing.status !== 'dead_letter') {
+      return res.status(409).json({
+        success: false,
+        message: 'Only a terminally failed extraction job can be retried.',
+      });
+    }
+
+    const { data, error } = await supabase.rpc('retry_dead_letter_extraction_job', {
+      p_job_id: existing.id,
+      p_firm_id: req.user.id,
+    });
+    if (error) throw error;
+    const job = Array.isArray(data) ? data[0] : data;
+    if (!job) {
+      return res.status(409).json({
+        success: false,
+        message: 'This job changed before it could be retried. Refresh its status and try again.',
+      });
+    }
+    return res.status(202).json({ success: true, data: job });
+  } catch (error) {
+    console.error('[Extraction] Could not retry extraction job:', error.message);
+    return res.status(503).json({ success: false, message: 'The extraction job could not be retried right now.' });
+  }
+});
+
 router.get('/reconciliation/:clientId', async (req, res) => {
   if (!isConnected || !supabase) {
     return res.status(503).json({ success: false, message: 'Reconciliation requires the cloud database.' });
@@ -879,6 +920,7 @@ async function processExtractionRequest(req, res) {
         firmId: req.user.id,
         document: doc,
         category: docCategory,
+        preferLocalOpenRouter,
       });
       const { error: queuedStateError } = await supabase.from('documents_metadata')
         .update({

@@ -27,7 +27,7 @@ const {
 } = require('../lib/documentStorage');
 const { validatePurposeHeaders } = require('../lib/filingWorkflow');
 const { getLinkedPortalClientId } = require('../lib/portalAccountLink');
-const { matchesFileSignature, sanitizeCsvFormulaBuffer } = require('../lib/fileValidation');
+const { matchesFileSignature } = require('../lib/fileValidation');
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const PORTAL_INVITE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{40,64}$/;
@@ -397,9 +397,12 @@ router.get('/clients/:clientId/access', requireAuth, async (req, res) => {
     });
   } catch (error) {
     console.error('[Client Portal] Could not load client access:', error.message);
+    const configurationMessage = getSupabaseConfigurationMessage(error, 'client portal access');
     return res.status(503).json({
       success: false,
-      message: getSupabaseConfigurationMessage(error, 'client portal access') || 'Could not load this client’s portal access. Please try again shortly.',
+      message: configurationMessage
+        ? 'Client portal status could not be loaded because the backend database setup or permissions need attention. Verify the client portal migrations and service_role access, then retry.'
+        : 'Could not load this client’s portal access. Please try again shortly.',
     });
   }
 });
@@ -841,7 +844,7 @@ router.post(
       if (reservationError) throw reservationError;
       reservationId = reservation;
 
-      const uploadBuffer = fileType === 'CSV' ? sanitizeCsvFormulaBuffer(req.body) : req.body;
+      const uploadBuffer = req.body;
       const { error: uploadError } = await supabase.storage.from(bucket).upload(objectKey, uploadBuffer, {
         contentType: mimeType,
         upsert: false

@@ -19,13 +19,14 @@ test('extraction_pipeline_v2.sql defines tenant-scoped job queue, lease-expiry r
   const sqlPath = path.join(__dirname, '..', 'db', 'extraction_pipeline_v2.sql');
   const sql = fs.readFileSync(sqlPath, 'utf8');
   assert.match(sql, /AWAITING_PASSWORD/);
-  assert.match(sql, /UNIQUE\s*\(\s*firm_id\s*,\s*document_id\s*,\s*pipeline_version\s*,\s*stage\s*,\s*config_hash\s*\)/i);
+  assert.match(sql, /UNIQUE\s*\(\s*firm_id\s*,\s*document_id\s*,\s*doc_sha256\s*,\s*pipeline_version\s*,\s*stage\s*,\s*config_hash\s*\)/i);
   assert.match(sql, /FOR UPDATE SKIP LOCKED/i);
   assert.match(sql, /attempt_id BIGINT/i);
   assert.match(sql, /v_was_expired_lease/);
   assert.match(sql, /v_next_retry_count/);
   assert.match(sql, /Worker lease expired after max retries/i);
   assert.match(sql, /CREATE OR REPLACE FUNCTION public\.requeue_password_extraction_job/i);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.retry_dead_letter_extraction_job/i);
   assert.match(sql, /CREATE OR REPLACE FUNCTION public\.cleanup_expired_document_passwords/i);
   assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.reconciliation_jobs[\s\S]*retry_count INTEGER[\s\S]*dead_letter_reason TEXT/i);
   assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.reconciliation_results[\s\S]*findings JSONB/i);
@@ -38,8 +39,22 @@ test('extraction_pipeline_v2.sql defines tenant-scoped job queue, lease-expiry r
   assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.complete_extraction_job\(UUID, BIGINT, TEXT, TEXT, TEXT, TEXT\) TO service_role/i);
   assert.match(sql, /REVOKE ALL ON FUNCTION public\.requeue_password_extraction_job\(UUID, UUID\) FROM PUBLIC, anon, authenticated/i);
   assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.requeue_password_extraction_job\(UUID, UUID\) TO service_role/i);
+  assert.match(sql, /REVOKE ALL ON FUNCTION public\.retry_dead_letter_extraction_job\(UUID, UUID\) FROM PUBLIC, anon, authenticated/i);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.retry_dead_letter_extraction_job\(UUID, UUID\) TO service_role/i);
   assert.match(sql, /REVOKE ALL ON FUNCTION public\.cleanup_expired_document_passwords\(\) FROM PUBLIC, anon, authenticated/i);
   assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.cleanup_expired_document_passwords\(\) TO service_role/i);
+});
+
+test('extraction digest migration preserves historical jobs and retry route scopes to the firm', () => {
+  const migration = fs.readFileSync(path.join(__dirname, '..', 'db', 'extraction_job_document_digest.sql'), 'utf8');
+  const route = fs.readFileSync(path.join(__dirname, '..', 'routes', 'extraction.js'), 'utf8');
+  const queue = fs.readFileSync(path.join(__dirname, '..', 'lib', 'extractionQueue.js'), 'utf8');
+  assert.match(migration, /pg_get_constraintdef\(oid\) = 'UNIQUE \(firm_id, document_id, pipeline_version, stage, config_hash\)'/i);
+  assert.match(migration, /CREATE UNIQUE INDEX IF NOT EXISTS extraction_jobs_document_digest_key/i);
+  assert.match(queue, /\.eq\('doc_sha256', payload\.doc_sha256\)/);
+  assert.doesNotMatch(queue, /\.update\(\{\s*doc_sha256:/);
+  assert.match(route, /router\.post\('\/jobs\/:jobId\/retry'/);
+  assert.match(route, /\.eq\('firm_id', req\.user\.id\)[\s\S]*retry_dead_letter_extraction_job/);
 });
 
 test('extraction_fk_indexes.sql covers advisor-reported extraction and outbox foreign keys', () => {

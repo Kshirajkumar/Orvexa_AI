@@ -876,14 +876,6 @@ router.get('/clients/:clientId/messages', requireAuth, async (req, res) => {
 
     const messages = (data || []).reverse();
 
-    // Automatically mark unread inbound messages as read for this client
-    const { error: markReadError } = await supabase.from('telegram_messages')
-      .update({ is_read: true, read_at: new Date().toISOString() })
-      .eq('client_id', req.params.clientId)
-      .eq('direction', 'inbound')
-      .eq('is_read', false);
-    if (markReadError) throw markReadError;
-
     return res.json({
       success: true,
       linked: Boolean(client?.telegram_chat_id),

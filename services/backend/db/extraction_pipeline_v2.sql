@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS public.extraction_jobs (
   artifact_sha256 TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  UNIQUE (firm_id, document_id, pipeline_version, stage, config_hash)
+  UNIQUE (firm_id, document_id, doc_sha256, pipeline_version, stage, config_hash)
 );
 
 CREATE INDEX IF NOT EXISTS idx_extraction_jobs_claimable
@@ -293,6 +293,41 @@ BEGIN
 END;
 $$;
 
+-- Renew a live extraction lease while the worker is still processing.
+CREATE OR REPLACE FUNCTION public.renew_extraction_job(
+  p_job_id UUID,
+  p_attempt_id BIGINT,
+  p_lease_seconds INTEGER DEFAULT 300
+)
+RETURNS public.extraction_jobs
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  renewed_job public.extraction_jobs%ROWTYPE;
+BEGIN
+  IF p_lease_seconds IS NULL OR p_lease_seconds < 30 OR p_lease_seconds > 3600 THEN
+    RAISE EXCEPTION 'The extraction lease duration is invalid.' USING ERRCODE = '22023';
+  END IF;
+
+  UPDATE public.extraction_jobs
+  SET
+    lock_expires_at = now() + make_interval(secs => GREATEST(30, p_lease_seconds)),
+    updated_at = now()
+  WHERE id = p_job_id
+    AND attempt_id = p_attempt_id
+    AND status = 'claimed'
+  RETURNING * INTO renewed_job;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Stale or invalid job attempt_id for job %', p_job_id USING ERRCODE = '40001';
+  END IF;
+
+  RETURN renewed_job;
+END;
+$$;
+
 -- Requeue a job paused in awaiting_password once the CA supplies the PDF password.
 CREATE OR REPLACE FUNCTION public.requeue_password_extraction_job(
   p_firm_id UUID,
@@ -314,6 +349,35 @@ BEGIN
   WHERE firm_id = p_firm_id
     AND document_id = p_document_id
     AND status = 'awaiting_password'
+  RETURNING *;
+END;
+$$;
+
+-- Allow a firm to manually retry only its own terminally failed job.
+-- attempt_id is deliberately preserved; the next claim increments the fencing token.
+CREATE OR REPLACE FUNCTION public.retry_dead_letter_extraction_job(
+  p_job_id UUID,
+  p_firm_id UUID
+)
+RETURNS SETOF public.extraction_jobs
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+  RETURN QUERY
+  UPDATE public.extraction_jobs
+  SET
+    status = 'queued',
+    retry_count = 0,
+    worker_id = NULL,
+    locked_at = NULL,
+    lock_expires_at = NULL,
+    dead_letter_reason = NULL,
+    updated_at = now()
+  WHERE id = p_job_id
+    AND firm_id = p_firm_id
+    AND status = 'dead_letter'
   RETURNING *;
 END;
 $$;
@@ -354,8 +418,14 @@ GRANT EXECUTE ON FUNCTION public.claim_reconciliation_job(UUID, UUID, TEXT, TEXT
 REVOKE ALL ON FUNCTION public.complete_extraction_job(UUID, BIGINT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.complete_extraction_job(UUID, BIGINT, TEXT, TEXT, TEXT, TEXT) TO service_role;
 
+REVOKE ALL ON FUNCTION public.renew_extraction_job(UUID, BIGINT, INTEGER) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.renew_extraction_job(UUID, BIGINT, INTEGER) TO service_role;
+
 REVOKE ALL ON FUNCTION public.requeue_password_extraction_job(UUID, UUID) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.requeue_password_extraction_job(UUID, UUID) TO service_role;
+
+REVOKE ALL ON FUNCTION public.retry_dead_letter_extraction_job(UUID, UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.retry_dead_letter_extraction_job(UUID, UUID) TO service_role;
 
 REVOKE ALL ON FUNCTION public.cleanup_expired_document_passwords() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.cleanup_expired_document_passwords() TO service_role;

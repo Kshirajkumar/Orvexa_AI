@@ -7,11 +7,13 @@ secret-free isolated environment as the CLI entrypoint.
 from __future__ import annotations
 
 import argparse
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import threading
 from typing import Any
 
@@ -20,6 +22,35 @@ from .reconciler_cli import run_reconciliation
 
 MAX_CONCURRENCY = max(1, int(os.environ.get("ORVEXA_WORKER_CONCURRENCY", "2")))
 _SEMAPHORE = threading.Semaphore(MAX_CONCURRENCY)
+_WORKER_TOKEN = str(os.environ.get("ORVEXA_WORKER_TOKEN") or "")
+_ALLOWED_ROOT_VALUE = os.environ.get("ORVEXA_WORKER_ALLOWED_ROOT")
+_ALLOWED_ROOT = Path(_ALLOWED_ROOT_VALUE).resolve() if _ALLOWED_ROOT_VALUE else None
+MAX_REQUEST_BYTES = 5 * 1024 * 1024
+
+
+def _is_authorized(handler: "WorkerRequestHandler") -> bool:
+    if not _WORKER_TOKEN:
+        return False
+    supplied_token = str(handler.headers.get("X-ORVEXA-Worker-Token") or "")
+    return hmac.compare_digest(supplied_token.encode("utf-8"), _WORKER_TOKEN.encode("utf-8"))
+
+
+def _is_allowed_input_path(raw_path: Any) -> bool:
+    if not isinstance(raw_path, str) or not raw_path or _ALLOWED_ROOT is None:
+        return False
+    try:
+        input_path = Path(raw_path).resolve(strict=True)
+        return input_path.is_file() and input_path.is_relative_to(_ALLOWED_ROOT)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _validated_content_length(raw_length: str | None) -> int | None:
+    try:
+        length = int(raw_length or "")
+    except (TypeError, ValueError):
+        return None
+    return length if 0 < length <= MAX_REQUEST_BYTES else None
 
 
 def check_readiness() -> dict[str, Any]:
@@ -27,8 +58,8 @@ def check_readiness() -> dict[str, Any]:
     for mod in ("paddle", "paddleocr", "paddlex", "pypdfium2", "pdfplumber", "docx"):
         try:
             __import__(mod)
-        except Exception as exc:
-            missing.append(f"{mod}: {exc}")
+        except Exception:
+            missing.append(mod)
     rust_loaded = False
     try:
         import orvexa_core_rs  # type: ignore
@@ -43,6 +74,10 @@ def check_readiness() -> dict[str, Any]:
 
 
 class WorkerRequestHandler(BaseHTTPRequestHandler):
+    def setup(self) -> None:
+        super().setup()
+        self.connection.settimeout(120)
+
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         return
 
@@ -62,14 +97,20 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "not_found"})
 
     def do_POST(self) -> None:  # noqa: N802
-        length = int(self.headers.get("Content-Length", "0") or 0)
-        if length <= 0 or length > 5 * 1024 * 1024:
+        if not _is_authorized(self):
+            self._send_json(401, {"error": "unauthorized"})
+            return
+        length = _validated_content_length(self.headers.get("Content-Length"))
+        if length is None:
             self._send_json(400, {"error": "invalid_request_size"})
             return
         try:
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
-        except Exception:
+        except (UnicodeDecodeError, json.JSONDecodeError):
             self._send_json(400, {"error": "invalid_json"})
+            return
+        if not isinstance(payload, dict):
+            self._send_json(400, {"error": "invalid_payload"})
             return
 
         if self.path == "/extract":
@@ -80,6 +121,9 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
             ay = str(payload.get("ay") or "2026-27")
             doc_type = str(payload.get("doc_type") or "general")
             input_path = Path(str(payload.get("input_path") or ""))
+            if not _is_allowed_input_path(payload.get("input_path")):
+                self._send_json(400, {"error": "invalid_input_path"})
+                return
             pdf_password = payload.get("pdf_password")
 
             with _SEMAPHORE:
@@ -108,12 +152,15 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
 
         if self.path == "/reconcile":
             input_path = Path(str(payload.get("input_path") or ""))
+            if not _is_allowed_input_path(payload.get("input_path")):
+                self._send_json(400, {"error": "invalid_input_path"})
+                return
             with _SEMAPHORE:
                 try:
                     result = run_reconciliation(input_path)
                     self._send_json(200, result)
-                except Exception as exc:
-                    self._send_json(500, {"error": str(exc)})
+                except Exception:
+                    self._send_json(500, {"error": "reconciliation_failed"})
             return
 
         self._send_json(404, {"error": "not_found"})

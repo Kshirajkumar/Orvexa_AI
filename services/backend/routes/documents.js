@@ -469,7 +469,7 @@ router.post('/:id/versions', async (req, res) => {
     if (!normalizedFileType || !matchesFileSignature(normalizedFileType, buffer)) {
       return res.status(400).json({ success: false, message: 'The replacement file content does not match its supported file type.' });
     }
-    const safeBuffer = normalizedFileType === 'CSV' ? sanitizeCsvFormulaBuffer(buffer) : buffer;
+    const safeBuffer = buffer;
     const mimeTypes = {
       PDF: 'application/pdf', PNG: 'image/png', JPG: 'image/jpeg', JPEG: 'image/jpeg',
       WEBP: 'image/webp', CSV: 'text/csv', XLSX: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

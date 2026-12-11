@@ -40,7 +40,7 @@ const { captureWhatsAppWebhookBody } = require('./lib/whatsappWebhookSecurity');
 const { getRequestAttribution } = require('./lib/requestAttribution');
 const { corsOptions } = require('./lib/corsPolicy');
 const logger = require('./lib/logger');
-const { checkPythonExtractionWorker } = require('./lib/pythonExtractionBridge');
+const { checkPythonExtractionWorker, stopWarmWorkerDaemon } = require('./lib/pythonExtractionBridge');
 const {
   getKeepAliveStatus,
   keepAliveActivityMiddleware,
@@ -232,6 +232,7 @@ app.get('/api/v1/health/detailed', requireOpsToken, async (_req, res) => {
       'POST /api/v1/documents/:id/verify',
       'POST /api/v1/extraction/process',
       'GET  /api/v1/extraction/jobs/:jobId',
+      'POST /api/v1/extraction/jobs/:jobId/retry',
       'GET  /api/v1/extraction/reconciliation/:clientId',
       'GET  /api/v1/extraction/pending',
       'GET  /api/v1/extraction/ai-usage',
@@ -312,3 +313,44 @@ const server = app.listen(PORT, () => {
 });
 
 server.on('close', stopKeepAliveWorker);
+
+let shuttingDown = false;
+function stopWorker(name, stop) {
+  try {
+    stop();
+  } catch (error) {
+    logger.error('SERVER', `Could not stop ${name} cleanly`, { error });
+  }
+}
+
+function shutdown(signal, exitCode = 0) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info('SERVER', `Received ${signal}; stopping background workers.`);
+  stopWorker('keep-alive worker', () => require('./lib/keepAliveWorker').stopKeepAliveWorker?.());
+  stopWorker('Telegram schedule worker', () => require('./lib/telegramScheduleWorker').stopTelegramScheduleWorker());
+  stopWorker('storage cleanup worker', () => require('./lib/storageCleanupWorker').stopStorageCleanupWorker());
+  stopWorker('website email outbox worker', () => require('./lib/websiteEmailOutboxWorker').stopWebsiteEmailOutboxWorker());
+  stopWorker('extraction queue worker', () => require('./lib/extractionQueueWorker').stopExtractionQueueWorker());
+  stopWorker('warm Python extraction daemon', stopWarmWorkerDaemon);
+  server.close((error) => {
+    if (error) {
+      logger.error('SERVER', 'HTTP server did not close cleanly', { error });
+      process.exit(1);
+      return;
+    }
+    process.exit(exitCode);
+  });
+  setTimeout(() => process.exit(1), 10_000).unref();
+}
+
+process.once('SIGTERM', () => shutdown('SIGTERM'));
+process.once('SIGINT', () => shutdown('SIGINT'));
+process.once('unhandledRejection', (reason) => {
+  logger.error('SERVER', 'Unhandled promise rejection; initiating shutdown', { error: reason });
+  shutdown('unhandledRejection', 1);
+});
+process.once('uncaughtException', (error) => {
+  logger.error('SERVER', 'Uncaught exception; initiating shutdown', { error });
+  shutdown('uncaughtException', 1);
+});
