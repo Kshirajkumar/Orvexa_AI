@@ -1,5 +1,5 @@
 # Stage 1: Build memory-safe Rust core wheel (orvexa_core_rs)
-FROM rust:1.83-bookworm AS rust-builder
+FROM rust:1.88-bookworm AS rust-builder
 RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv python3-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
@@ -7,7 +7,7 @@ COPY services/backend/extraction-worker/orvexa_core_rs ./orvexa_core_rs
 RUN python3 -m venv /opt/build-venv \
     && /opt/build-venv/bin/pip install --no-cache-dir maturin \
     && cd orvexa_core_rs \
-    && cargo test --lib \
+    && cargo test --locked --lib \
     && /opt/build-venv/bin/maturin build --release --interpreter python3 --out /wheels
 
 # Stage 2: Production Node.js + Python PaddleOCR Runtime (no Rust compiler, no Tesseract)

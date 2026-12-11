@@ -2,6 +2,7 @@
 name = "orvexa_core_rs"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.88"
 description = "Memory-safe, high-speed Rust core for ORVEXA document security, normalization, classification, tabular/JSON parsing, and reconciliation."
 
 [lib]
@@ -16,7 +17,7 @@ regex = "1.11"
 chrono = "0.4"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 csv = "1.3"
-calamine = { version = "0.26", features = ["dates"] }
+calamine = { version = "0.35", features = ["dates"] }
 encoding_rs = "0.8"
 strsim = "0.11"
 once_cell = "1.20"

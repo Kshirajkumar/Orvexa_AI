@@ -59,8 +59,9 @@ pub fn normalize_indian_amount(raw: Option<&str>, dr_is_negative: bool) -> Norma
         cleaned = caps[1].trim().to_string();
     }
     if let Some(caps) = CR_DR_RE.captures(&cleaned) {
-        cleaned = caps[1].trim().to_string();
+        let amount = caps[1].trim().to_string();
         let suffix = caps[2].to_uppercase();
+        cleaned = amount;
         if suffix == "DR" && dr_is_negative {
             sign = -1.0;
         } else if suffix == "CR" && !dr_is_negative {
@@ -249,6 +250,8 @@ mod tests {
         assert_eq!(normalize_indian_amount(Some("₹1,25,000.50"), true).value, Some(125000.5));
         assert_eq!(normalize_indian_amount(Some("(5,000.00)"), true).value, Some(-5000.0));
         assert_eq!(normalize_indian_amount(Some("1200 DR"), true).value, Some(-1200.0));
+        assert_eq!(normalize_indian_amount(Some("1200 CR"), true).value, Some(1200.0));
+        assert_eq!(normalize_indian_amount(Some("1200 CR"), false).value, Some(-1200.0));
     }
 
     #[test]
