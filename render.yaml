@@ -11,3 +11,13 @@ services:
         value: "true"
       - key: EXTRACTION_ASYNC_ENABLED
         value: "true"
+      - key: KEEP_ALIVE_STATUS_URL
+        value: https://status.getorvexa.in/api/health
+      - key: KEEP_ALIVE_STATUS_FALLBACK_URL
+        value: https://orvexa-ai-status-checker.onrender.com/api/health
+      - key: KEEP_ALIVE_API_URL
+        value: https://api.getorvexa.in/api/v1/health
+      - key: KEEP_ALIVE_API_FALLBACK_URL
+        value: https://orvexa-ai-8vbc.onrender.com/api/v1/health
+      - key: KEEP_ALIVE_INTERVAL_MS
+        value: "60000"

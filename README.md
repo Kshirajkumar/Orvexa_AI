@@ -127,9 +127,15 @@ WHATSAPP_APP_SECRET=your-meta-app-secret
 
 ### Render backend deployment
 
-Use the Docker runtime with the repository root as the Render service root and `services/backend/Dockerfile` as the Dockerfile path. The root build context is required because the backend imports shared extraction contracts from `packages/extraction-contracts`. The image installs Python dependencies and native Tesseract OCR together. Set the required backend secrets and Supabase settings in Render's environment configuration; do not add `.env` to the image. Keep `GEMINI_DOCUMENT_PROCESSING_APPROVED=false` unless the practice has approved Google's processing of its document data; enabling it sends the original document to Gemini without automated PII redaction. If provider prices are configured, set both `GEMINI_INPUT_COST_PER_MILLION_USD` and `GEMINI_OUTPUT_COST_PER_MILLION_USD`; otherwise usage costs remain explicitly unknown. Use `/api/v1/health` as the health-check path.
+Use the Docker runtime with the repository root as the Render service root and `services/backend/Dockerfile` as the Dockerfile path. The root build context is required because the backend imports shared extraction contracts from `packages/extraction-contracts`. The image installs Python dependencies and native Tesseract OCR together. Set the required backend secrets and Supabase settings in Render's environment configuration; do not add `.env` to the image. Keep `GEMINI_DOCUMENT_PROCESSING_APPROVED=false` unless the practice has approved Google's processing of its document data; enabling it sends the original document to Gemini without automated PII redaction. If provider prices are configured, set both `GEMINI_INPUT_COST_PER_MILLION_USD` and `GEMINI_OUTPUT_COST_PER_MILLION_USD`; otherwise usage costs remain explicitly unknown.
 
 Configure Render's health check path as `/api/v1/health/ready`, not the liveness endpoint. After deployment, readiness must return HTTP 200 before extraction traffic is accepted. It verifies the Python worker dependencies and is used by the Docker health check. Use the protected `/api/v1/health/detailed` endpoint with `x-ops-token` for the interpreter and sanitized diagnostic details. The public `/api/v1/health` endpoint only proves that Node/Express is running.
+
+### Keep-alive and status monitor
+
+In production, the backend keep-alive worker starts automatically unless `RUN_WORKERS=false` or `KEEP_ALIVE_ENABLED=false`. The Render Blueprint configures one-minute HTTPS checks to the status service and backend health endpoint, with direct Render URLs as fallbacks. The status service independently probes the backend every minute. The worker also records incoming request activity; its detailed metrics are available only from the ops-token-protected `/api/v1/health/detailed` endpoint.
+
+Both repositories include a GitHub Actions workflow that checks both services every five minutes and falls back from the custom domain to the Render URL. Keep the workflows enabled on each repository's default branch. A running peer can wake a sleeping service; if both services are stopped, the external GitHub schedule is the wake-up source. This is best-effort on Render's free plan—scheduled workflows can be delayed, and free instance-hour limits or platform incidents can still stop services.
 
 ### 2. Run development
 

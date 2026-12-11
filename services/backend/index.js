@@ -41,6 +41,12 @@ const { getRequestAttribution } = require('./lib/requestAttribution');
 const { corsOptions } = require('./lib/corsPolicy');
 const logger = require('./lib/logger');
 const { checkPythonExtractionWorker } = require('./lib/pythonExtractionBridge');
+const {
+  getKeepAliveStatus,
+  keepAliveActivityMiddleware,
+  startKeepAliveWorker,
+  stopKeepAliveWorker
+} = require('./lib/keepAliveWorker');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -60,6 +66,7 @@ app.use((_req, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();
 });
+app.use(keepAliveActivityMiddleware);
 app.use(cors(corsOptions));
 app.use('/api/v1/public/website', express.json({ limit: '64kb' }));
 // Authenticate large-payload routes before parsing >1 MB JSON bodies so
@@ -199,6 +206,7 @@ app.get('/api/v1/health/detailed', requireOpsToken, async (_req, res) => {
       migration: 'document_lifecycle.sql'
     },
     extractionWorker,
+    keepAlive: getKeepAliveStatus(),
     ai: {
       provider: 'Google Gemini',
       model: process.env.GEMINI_MODEL || 'gemini-1.5-flash',
@@ -279,7 +287,7 @@ app.use((err, req, res, _next) => {
 });
 
 // ─── Start Server ─────────────────────────────────────────────
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   logger.info('SERVER', 'Orvexa backend started', {
     url: `http://localhost:${PORT}`,
     mode: process.env.NODE_ENV || 'development',
@@ -300,4 +308,7 @@ app.listen(PORT, () => {
   } else {
     logger.info('SERVER', 'background workers disabled on web process (RUN_WORKERS=false)');
   }
+  startKeepAliveWorker();
 });
+
+server.on('close', stopKeepAliveWorker);

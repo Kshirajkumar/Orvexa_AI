@@ -13,4 +13,4 @@ function getRequestAttribution(request) {
   };
 }
 
-module.exports = { getRequestAttribution };
+module.exports = { API_ORIGINS, getRequestAttribution };

@@ -9,12 +9,31 @@ on:
 jobs:
   keep-alive:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Ping Orvexa Main Backend (api.getorvexa.in)
         run: |
-          curl -fsS --max-time 60 "https://api.getorvexa.in/api/v1/health"
+          for url in \
+            "https://api.getorvexa.in/api/v1/health" \
+            "https://orvexa-ai-8vbc.onrender.com/api/v1/health"; do
+            echo "Pinging ${url}"
+            if curl --fail --silent --show-error --connect-timeout 10 --max-time 60 "$url"; then
+              exit 0
+            fi
+          done
+          echo "Backend health endpoints are unavailable" >&2
+          exit 1
 
-      - name: Ping Orvexa Status Monitor (replace URL after deploying to Render)
-        continue-on-error: true
+      - name: Ping Orvexa Status Monitor
+        if: always()
         run: |
-          curl -fsS --max-time 60 "https://api.getorvexa.in/api/cron/pulse"
+          for url in \
+            "https://status.getorvexa.in/api/health" \
+            "https://orvexa-ai-status-checker.onrender.com/api/health"; do
+            echo "Pinging ${url}"
+            if curl --fail --silent --show-error --connect-timeout 10 --max-time 60 "$url"; then
+              exit 0
+            fi
+          done
+          echo "Status monitor health endpoints are unavailable" >&2
+          exit 1
