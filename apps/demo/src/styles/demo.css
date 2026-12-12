@@ -1,0 +1,64 @@
+.app {
+  grid-template-rows: 34px 40px minmax(0, 1fr);
+}
+
+.demo-mode-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--cyan) 28%, var(--line));
+  background: color-mix(in srgb, var(--cyan) 8%, var(--bg2));
+  color: var(--tx2);
+  font-size: 10px;
+}
+
+.demo-mode-banner > span {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.demo-mode-banner b {
+  color: var(--cyan);
+  font-size: 9px;
+  letter-spacing: .1em;
+  white-space: nowrap;
+}
+
+.demo-mode-banner > span > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.demo-mode-banner button {
+  flex: none;
+  padding: 4px 9px;
+  border: 1px solid var(--line2);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--tx);
+  font-size: 10px;
+}
+
+.demo-mode-banner button:hover {
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+
+@media (max-width: 700px) {
+  .demo-mode-banner {
+    padding: 0 8px;
+  }
+
+  .demo-mode-banner > span {
+    gap: 6px;
+  }
+
+  .demo-mode-banner button {
+    padding: 4px 6px;
+  }
+}
