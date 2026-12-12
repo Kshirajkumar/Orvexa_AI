@@ -6,6 +6,8 @@ import { Chat } from './components/Chat';
 import { Dashboard } from './pages/Dashboard';
 import { AppTour, markTourWelcomeSeen, shouldShowTourWelcome, TourWelcome } from './components/AppTour';
 import { ToastHost } from './components/ToastHost';
+import { BrandLogo } from './components/BrandLogo';
+import { Icon } from './components/Icon';
 import './styles/navigation.css';
 
 const ExtractPage = lazy(() => import('./pages/Extract').then(module => ({ default: module.ExtractPage })));
@@ -51,9 +53,65 @@ function PageFallback() {
   return <div className="page-loading-fallback" aria-busy="true" style={{ padding: 32, opacity: 0.7 }}>Loading workspace…</div>;
 }
 
+function DemoWelcome({ onEnter }: { onEnter: () => void }) {
+  return (
+    <main className="demo-welcome" aria-labelledby="demo-welcome-title">
+      <section className="demo-welcome-card">
+        <div className="demo-welcome-story">
+          <div className="demo-welcome-brand">
+            <BrandLogo className="demo-welcome-logo" />
+            <span className="demo-welcome-status"><i aria-hidden="true" /> INTERACTIVE PREVIEW</span>
+          </div>
+          <div className="demo-welcome-copy">
+            <span className="demo-welcome-eyebrow">WELCOME TO ORVEXA</span>
+            <h1 id="demo-welcome-title">A first look at <em>calmer practice work.</em></h1>
+            <p>Explore the Orvexa workspace with fictional sample records. This preview isn’t connected to a live practice.</p>
+          </div>
+          <div className="demo-welcome-callout" role="note">
+            <Icon name="lock" size={17} />
+            <p><strong>Please keep real information out.</strong><span>Do not enter or upload personal, client or financial data.</span></p>
+          </div>
+          <div className="demo-welcome-actions">
+            <button type="button" onClick={onEnter} autoFocus>
+              <span>Enter the interactive demo</span>
+              <Icon name="chev" size={17} />
+            </button>
+            <span>No sign-in needed · This is a product preview, not the released app.</span>
+          </div>
+        </div>
+        <div className="demo-welcome-notes">
+          <div className="demo-welcome-notes-head">
+          <span>DEMO NOTICE &amp; DISCLAIMER</span>
+          <p>Please keep these points in mind.</p>
+          </div>
+          <div className="demo-welcome-note-grid">
+            <article className="demo-welcome-note">
+              <span className="demo-welcome-note-icon"><Icon name="users" size={16} /></span>
+              <div><h2>Fictional data only</h2><p>Names, records, conversations and figures are invented sample data.</p></div>
+            </article>
+            <article className="demo-welcome-note">
+              <span className="demo-welcome-note-icon"><Icon name="lock" size={16} /></span>
+              <div><h2>Not connected to a practice</h2><p>Actions stay in this demo workspace; nothing is sent to real clients.</p></div>
+            </article>
+            <article className="demo-welcome-note">
+              <span className="demo-welcome-note-icon"><Icon name="info" size={16} /></span>
+              <div><h2>For demonstration only</h2><p>Workflows and outputs are illustrative, not professional or tax advice.</p></div>
+            </article>
+            <article className="demo-welcome-note">
+              <span className="demo-welcome-note-icon"><Icon name="refresh" size={16} /></span>
+              <div><h2>An evolving preview</h2><p>Features and sample data may change or reset as Orvexa develops.</p></div>
+            </article>
+          </div>
+        </div>
+      </section>
+    </main>
+  );
+}
+
 function Shell() {
   const state = useAppState();
   const dispatch = useDispatch();
+  const [demoNoticeAccepted, setDemoNoticeAccepted] = useState(false);
   const [showTourWelcome, setShowTourWelcome] = useState(false);
   const [tourActive, setTourActive] = useState(false);
 
@@ -105,6 +163,10 @@ function Shell() {
     profile: ProfilePage,
     settings: SettingsPage,
   }[state.page] || Dashboard;
+
+  if (!demoNoticeAccepted) {
+    return <DemoWelcome onEnter={() => setDemoNoticeAccepted(true)} />;
+  }
 
   return (
     <div className="app">
