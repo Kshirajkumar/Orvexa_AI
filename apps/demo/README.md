@@ -22,4 +22,8 @@ Create a production build with `npm run build`.
 - Use **Reset demo** in the top banner to restore the starter workspace.
 - Generated extracts and assistant responses are simulated and are not professional advice or filing outputs.
 
-Deploy the static `dist` output independently on a demo subdomain. Do not configure production credentials or point the demo at the production API.
+## Deploy on Vercel
+
+Create a Vercel project from this repository and set its **Root Directory** to `apps/demo`. The checked-in `vercel.json` configures `npm ci`, `npm run build`, and the `dist` output directory.
+
+No environment variables are required. Do not add production credentials or point the demo at the production API. After deployment, add the demo subdomain in the Vercel project's **Domains** settings and apply the DNS records Vercel provides.
