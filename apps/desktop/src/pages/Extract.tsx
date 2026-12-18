@@ -9,6 +9,7 @@ import {
   appendExtractionReviewSessionItems,
   updateExtractionReviewSessionItem,
   cancelExtractionReviewSession,
+  cancelDocumentExtraction,
   fetchExtractionFieldAliases,
   saveExtractionFieldAlias,
   deleteExtractionFieldAlias,
@@ -331,6 +332,8 @@ export function ExtractPage() {
   const [reviewSessionId, setReviewSessionId] = useState('');
   const [reviewSessionClientId, setReviewSessionClientId] = useState('');
   const [sessionPersistenceError, setSessionPersistenceError] = useState('');
+  const [sessionPersistenceRetryable, setSessionPersistenceRetryable] = useState(true);
+  const [sessionRestoring, setSessionRestoring] = useState(false);
   const [sessionStarting, setSessionStarting] = useState(false);
   const [sessionRestoreReady, setSessionRestoreReady] = useState(false);
   const [aliasesOpen, setAliasesOpen] = useState(false);
@@ -357,7 +360,9 @@ export function ExtractPage() {
   const cancelRequested = useRef(false);
   const timeoutReached = useRef(false);
   const sessionStartingRef = useRef(false);
+  const restoreInFlightRef = useRef(false);
   const restoredSessionRef = useRef(false);
+  const previousConnectionRef = useRef(connectionState);
 
   const client = useMemo(() => s.clients.find((item) => item.id === clientId), [clientId, s.clients]);
   const activeItem = useMemo(
@@ -497,136 +502,156 @@ export function ExtractPage() {
     };
   }, [aliasesOpen, aliasRefreshNonce, category]);
 
-  useEffect(() => {
-    if (restoredSessionRef.current) return;
-    let active = true;
-    fetchActiveExtractionReviewSession()
-      .then(async (session) => {
-        if (!active || !session) return;
-        setReviewSessionId(session.id);
-        setReviewSessionClientId(session.client_id);
-        setClientId(session.client_id);
+  const restoreActiveSession = useCallback(async (force = false) => {
+    if (restoreInFlightRef.current) return;
+    if (!force && restoredSessionRef.current) return;
+    restoreInFlightRef.current = true;
+    setSessionRestoring(true);
+    try {
+      const session = await fetchActiveExtractionReviewSession();
+      setSessionPersistenceError('');
+      setSessionPersistenceRetryable(true);
+      restoredSessionRef.current = true;
+      if (!session) return;
 
-        const restoredItems: QueueItem[] = session.items.map((item) => {
-          const document = item.document;
-          const extractedData = document?.extracted_data && typeof document.extracted_data === 'object'
-            && !Array.isArray(document.extracted_data)
-            ? document.extracted_data
-            : undefined;
-          const hasExtraction = Boolean(extractedData);
-          const envelope = item.extractionEnvelope;
-          const status: QueueItemStatus = item.status === 'approved'
+      setReviewSessionId(session.id);
+      setReviewSessionClientId(session.client_id);
+      setClientId(session.client_id);
+
+      const restoredItems: QueueItem[] = session.items.map((item) => {
+        const document = item.document;
+        const extractedData = document?.extracted_data && typeof document.extracted_data === 'object'
+          && !Array.isArray(document.extracted_data)
+          ? document.extracted_data
+          : undefined;
+        const hasExtraction = Boolean(extractedData);
+        const envelope = item.extractionEnvelope;
+        const status: QueueItemStatus = item.status === 'approved'
+          ? 'done'
+          : item.status === 'ready_for_review' || (item.status === 'extracting' && hasExtraction)
             ? 'done'
-            : item.status === 'ready_for_review' || (item.status === 'extracting' && hasExtraction)
-              ? 'done'
-              : item.status === 'queued'
-                ? 'queued'
-                : item.status === 'failed'
-                  ? 'error'
-                : item.status === 'awaiting_password'
-                  ? 'awaitingPassword'
-                  : item.status === 'cancelled'
-                    ? 'canceled'
-                    : item.status === 'uploading' && document
-                      ? 'queued'
-                      : item.status === 'extracting'
-                        ? 'error'
-                        : 'canceled';
-          const fields = envelope?.fields || {};
-          const fieldEvidence = Object.fromEntries(Object.entries(fields).flatMap(([key, value]) => {
-            if (!value || typeof value !== 'object') return [];
-            return [[key, {
-              page: Number.isInteger(value.page) ? value.page : null,
-              quote: typeof value.raw_text === 'string' ? value.raw_text : null,
-              bbox: value.bbox || null,
-              method: value.method || null,
-            }]];
-          }));
-          const warnings = Array.isArray(envelope?.warnings)
-            ? envelope.warnings.map((warning) => typeof warning === 'string'
-              ? warning
-              : String(warning && typeof warning === 'object' && warning.message ? warning.message : 'Extraction warning'))
-            : [];
-          return {
-            id: item.id,
-            reviewSessionId: session.id,
-            reviewSessionItemId: item.id,
-            source: item.document_id ? 'cloud' : item.source_kind,
-            clientId: session.client_id,
-            clientName: s.clients.find((clientItem) => clientItem.id === session.client_id)?.name || '',
-            fileName: item.file_name,
-            fileSizeBytes: 0,
-            documentId: item.document_id || undefined,
-            category: item.category,
-            assessmentYear: item.assessment_year || undefined,
-            status,
-            progress: status === 'done' ? 100 : 0,
-            error: item.status === 'awaiting_password'
-              ? item.error_message || 'This PDF is password-protected. Enter its password to retry.'
-              : item.status === 'waiting_upload' || (item.status === 'uploading' && !document)
-              ? 'This local file was not fully uploaded before the app closed. Select it again to continue.'
-              : item.error_message || (item.status === 'extracting' && !hasExtraction
-                ? 'The previous extraction did not finish. Retry this item.'
-                : undefined),
-            extractedData,
-            reviewWarnings: warnings,
-            reviewScore: typeof envelope?.overall_score?.review_score === 'number' ? envelope.overall_score.review_score : null,
-            fieldEvidence,
-            approved: item.status === 'approved',
-          };
-        });
-
-        queueRef.current = restoredItems;
-        setQueue(restoredItems);
-        const recoverable = session.items.filter((item) =>
-          item.status === 'extracting' || item.status === 'uploading' && !item.document_id || item.status === 'waiting_upload');
-        await Promise.all(recoverable.map(async (item) => {
-          const hasSavedExtraction = Boolean(item.document?.extracted_data);
-          const nextStatus = hasSavedExtraction ? 'ready_for_review' : item.status === 'extracting' ? 'failed' : 'cancelled';
-          try {
-            await updateExtractionReviewSessionItem(session.id, item.id, {
-              status: nextStatus,
-              documentId: item.document_id,
-              errorMessage: hasSavedExtraction ? undefined : 'Processing was interrupted when the app closed.',
-            });
-          } catch (error) {
-            console.warn('Could not reconcile an interrupted review item.', error);
-          }
+            : item.status === 'queued'
+              ? 'queued'
+              : item.status === 'failed'
+                ? 'error'
+              : item.status === 'awaiting_password'
+                ? 'awaitingPassword'
+                : item.status === 'cancelled'
+                  ? 'canceled'
+                  : item.status === 'uploading' && document
+                    ? 'queued'
+                    : item.status === 'extracting'
+                      ? 'error'
+                      : 'canceled';
+        const fields = envelope?.fields || {};
+        const fieldEvidence = Object.fromEntries(Object.entries(fields).flatMap(([key, value]) => {
+          if (!value || typeof value !== 'object') return [];
+          return [[key, {
+            page: Number.isInteger(value.page) ? value.page : null,
+            quote: typeof value.raw_text === 'string' ? value.raw_text : null,
+            bbox: value.bbox || null,
+            method: value.method || null,
+          }]];
         }));
-
-        const nextReviewItem = restoredItems.find((item) => item.status === 'done' && !item.approved && item.documentId);
-        if (nextReviewItem) {
-          setActiveResultId(nextReviewItem.id);
-          dispatch({
-            type: 'OPEN_EXTRACTION_REVIEW',
-            payload: {
-              documentId: nextReviewItem.documentId!,
-              clientId: nextReviewItem.clientId,
-              fileName: nextReviewItem.fileName,
-              category: nextReviewItem.category,
-              extractedData: nextReviewItem.extractedData || {},
-              reviewWarnings: nextReviewItem.reviewWarnings,
-              reviewScore: nextReviewItem.reviewScore,
-              fieldEvidence: nextReviewItem.fieldEvidence,
-              reviewSessionId: session.id,
-              reviewSessionItemId: nextReviewItem.reviewSessionItemId,
-            },
-          });
-        }
-      })
-      .catch((error) => {
-        if (active) setSessionPersistenceError(error?.message || 'The saved review session could not be restored.');
-      })
-      .finally(() => {
-        if (active) {
-          restoredSessionRef.current = true;
-          setSessionRestoreReady(true);
-        }
+        const warnings = Array.isArray(envelope?.warnings)
+          ? envelope.warnings.map((warning) => typeof warning === 'string'
+            ? warning
+            : String(warning && typeof warning === 'object' && warning.message ? warning.message : 'Extraction warning'))
+          : [];
+        return {
+          id: item.id,
+          reviewSessionId: session.id,
+          reviewSessionItemId: item.id,
+          source: item.document_id ? 'cloud' : item.source_kind,
+          clientId: session.client_id,
+          clientName: s.clients.find((clientItem) => clientItem.id === session.client_id)?.name || '',
+          fileName: item.file_name,
+          fileSizeBytes: 0,
+          documentId: item.document_id || undefined,
+          category: item.category,
+          assessmentYear: item.assessment_year || undefined,
+          status,
+          progress: status === 'done' ? 100 : 0,
+          error: item.status === 'awaiting_password'
+            ? item.error_message || 'This PDF is password-protected. Enter its password to retry.'
+            : item.status === 'waiting_upload' || (item.status === 'uploading' && !document)
+            ? 'This local file was not fully uploaded before the app closed. Select it again to continue.'
+            : item.error_message || (item.status === 'extracting' && !hasExtraction
+              ? 'The previous extraction did not finish. Retry this item.'
+              : undefined),
+          extractedData,
+          reviewWarnings: warnings,
+          reviewScore: typeof envelope?.overall_score?.review_score === 'number' ? envelope.overall_score.review_score : null,
+          fieldEvidence,
+          approved: item.status === 'approved',
+        };
       });
-    return () => {
-      active = false;
-    };
+
+      queueRef.current = restoredItems;
+      setQueue(restoredItems);
+      const recoverable = session.items.filter((item) =>
+        item.status === 'extracting' || item.status === 'uploading' && !item.document_id || item.status === 'waiting_upload');
+      await Promise.all(recoverable.map(async (item) => {
+        const hasSavedExtraction = Boolean(item.document?.extracted_data);
+        const nextStatus = hasSavedExtraction ? 'ready_for_review' : item.status === 'extracting' ? 'failed' : 'cancelled';
+        try {
+          await updateExtractionReviewSessionItem(session.id, item.id, {
+            status: nextStatus,
+            documentId: item.document_id,
+            errorMessage: hasSavedExtraction ? undefined : 'Processing was interrupted when the app closed.',
+          });
+        } catch (error) {
+          console.warn('Could not reconcile an interrupted review item.', error);
+        }
+      }));
+
+      const nextReviewItem = restoredItems.find((item) => item.status === 'done' && !item.approved && item.documentId);
+      if (nextReviewItem) {
+        setActiveResultId(nextReviewItem.id);
+        dispatch({
+          type: 'OPEN_EXTRACTION_REVIEW',
+          payload: {
+            documentId: nextReviewItem.documentId!,
+            clientId: nextReviewItem.clientId,
+            fileName: nextReviewItem.fileName,
+            category: nextReviewItem.category,
+            extractedData: nextReviewItem.extractedData || {},
+            reviewWarnings: nextReviewItem.reviewWarnings,
+            reviewScore: nextReviewItem.reviewScore,
+            fieldEvidence: nextReviewItem.fieldEvidence,
+            reviewSessionId: session.id,
+            reviewSessionItemId: nextReviewItem.reviewSessionItemId,
+          },
+        });
+      }
+    } catch (error) {
+      const retryable = error instanceof ExtractionRequestError
+        ? error.data?.retryable !== false
+        : true;
+      setSessionPersistenceRetryable(retryable);
+      setSessionPersistenceError(
+        error instanceof Error && error.message
+          ? error.message
+          : 'The saved review session could not be restored.',
+      );
+    } finally {
+      restoreInFlightRef.current = false;
+      setSessionRestoring(false);
+      setSessionRestoreReady(true);
+    }
   }, [dispatch, s.clients]);
+
+  useEffect(() => {
+    void restoreActiveSession(false);
+  }, [restoreActiveSession]);
+
+  useEffect(() => {
+    const previous = previousConnectionRef.current;
+    previousConnectionRef.current = connectionState;
+    if (previous === 'offline' && connectionState === 'online' && sessionPersistenceError && sessionPersistenceRetryable) {
+      void restoreActiveSession(true);
+    }
+  }, [connectionState, restoreActiveSession, sessionPersistenceError, sessionPersistenceRetryable]);
 
   useEffect(() => {
     if (!clientId) {
@@ -1252,9 +1277,26 @@ export function ExtractPage() {
     });
   }
 
-  function cancelActiveQueue() {
+  async function cancelActiveQueue() {
     if (!isBusy) return;
     cancelRequested.current = true;
+    const activeItem = queueRef.current.find((item) =>
+      ['extracting', 'saving'].includes(item.status) && item.documentId,
+    );
+    if (activeItem?.documentId) {
+      try {
+        const result = await cancelDocumentExtraction(activeItem.documentId);
+        if (!result.cancelled) {
+          cancelRequested.current = false;
+          setNoticeMessage({ kind: 'warning', text: 'Extraction already finished before the cancellation reached the server.' });
+          return;
+        }
+      } catch (error) {
+        cancelRequested.current = false;
+        setNoticeMessage({ kind: 'error', text: error instanceof Error ? error.message : 'The server could not confirm cancellation; extraction may still be running.' });
+        return;
+      }
+    }
     requestController.current?.abort();
   }
 
@@ -1401,6 +1443,14 @@ export function ExtractPage() {
         <div className="extract-session-banner error" role="alert">
           <Icon name="x" size={14} />
           <span>{sessionPersistenceError}</span>
+          <button
+            type="button"
+            className="btn gh xs"
+            onClick={() => void restoreActiveSession(true)}
+            disabled={sessionRestoring || connectionState === 'offline'}
+          >
+            {sessionRestoring ? 'Retrying…' : 'Retry'}
+          </button>
         </div>
       )}
       {reviewSessionId && (

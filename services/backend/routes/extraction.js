@@ -37,7 +37,9 @@ const { fetchWithRetry } = require('../lib/providerRequest');
 const { getWorkerDisposition, hasUsableExtractionData, getClassificationMismatch } = require('../lib/hybridExtraction');
 const { fuseExtractionCandidates } = require('../lib/extractionFusion');
 const { enqueueExtractionJob } = require('../lib/extractionQueue');
+const { reconcileClientCase, fyFromAssessmentYear } = require('../lib/reconciliationService');
 const { consume: consumeRateLimit, RateLimiterUnavailableError } = require('../lib/rateLimiter');
+const { classifyReviewSessionError } = require('../lib/supabaseErrors');
 const {
   getExtractionAliases,
   mapExtractionFields,
@@ -47,6 +49,20 @@ const REVIEW_SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-
 const REVIEW_SESSION_STATUSES = new Set([
   'waiting_upload', 'queued', 'uploading', 'extracting', 'awaiting_password', 'ready_for_review', 'approved', 'failed', 'cancelled',
 ]);
+
+function sendReviewSessionError(res, operation, error, fallbackMessage) {
+  const classified = classifyReviewSessionError(error, fallbackMessage);
+  console.error(
+    `[Extraction] ${operation} failed (code=${error?.code || 'unknown'}, mapped=${classified.code}):`,
+    error?.message || error,
+  );
+  return res.status(classified.status).json({
+    success: false,
+    code: classified.code,
+    retryable: classified.retryable,
+    message: classified.message,
+  });
+}
 const {
   saveExtractionVersion,
   processDocumentExtraction,
@@ -205,15 +221,22 @@ router.delete('/aliases/:id', async (req, res) => {
 
 router.get('/review-sessions/active', async (req, res) => {
   if (!isConnected || !supabase) {
-    return res.status(503).json({ success: false, message: 'Durable review sessions require the configured cloud database.' });
+    return res.status(503).json({
+      success: false,
+      code: 'REVIEW_SESSION_DB_DISCONNECTED',
+      retryable: true,
+      message: 'Durable review sessions require the configured cloud database.',
+    });
   }
   try {
-    let { data: session, error: sessionError } = await supabase.from('extraction_review_sessions')
+    const { data: activeSessions, error: sessionError } = await supabase.from('extraction_review_sessions')
       .select('id, client_id, status, created_at, updated_at')
       .eq('user_id', req.user.id)
       .eq('status', 'active')
-      .maybeSingle();
+      .order('updated_at', { ascending: false })
+      .limit(1);
     if (sessionError) throw sessionError;
+    let session = Array.isArray(activeSessions) ? activeSessions[0] || null : activeSessions || null;
     if (!session) return res.json({ success: true, data: null });
 
     const { data: items, error: itemsError } = await supabase.from('extraction_review_session_items')
@@ -224,30 +247,39 @@ router.get('/review-sessions/active', async (req, res) => {
 
     const documentIds = (items || []).map(item => item.document_id).filter(Boolean);
     let documentsById = new Map();
-    let envelopesByDocumentId = new Map();
+    const envelopesByDocumentId = new Map();
     const reconciledItemIds = new Set();
     if (documentIds.length) {
-      const [{ data: documents, error: documentsError }, { data: versions, error: versionsError }] = await Promise.all([
-        supabase.from('documents_metadata')
-          .select('id, file_name, category, status, extracted_data, extraction_status, current_extraction_version')
-          .in('id', documentIds)
-          .is('deletion_requested_at', null),
-        supabase.from('extraction_versions')
+      const { data: documents, error: documentsError } = await supabase.from('documents_metadata')
+        .select('id, file_name, category, status, extracted_data, extraction_status, current_extraction_version')
+        .in('id', documentIds)
+        .is('deletion_requested_at', null);
+      if (documentsError) throw documentsError;
+      documentsById = new Map((documents || []).map(document => [document.id, document]));
+
+      // Envelopes (evidence/warnings/score) enrich the review UI but are optional;
+      // a failure here must not block restoring the active review session.
+      try {
+        const { data: versions, error: versionsError } = await supabase.from('extraction_versions')
           .select('document_id, version_number, data')
           .in('document_id', documentIds)
-          .order('version_number', { ascending: false }),
-      ]);
-      if (documentsError) throw documentsError;
-      if (versionsError) throw versionsError;
-      documentsById = new Map((documents || []).map(document => [document.id, document]));
-      for (const version of versions || []) {
-        if (!envelopesByDocumentId.has(version.document_id)) {
-          envelopesByDocumentId.set(version.document_id, version.data);
+          .order('version_number', { ascending: false });
+        if (versionsError) {
+          console.warn('[Extraction] Could not load extraction envelopes during session restore:', versionsError.message);
+        } else {
+          for (const version of versions || []) {
+            if (!envelopesByDocumentId.has(version.document_id)) {
+              envelopesByDocumentId.set(version.document_id, version.data);
+            }
+          }
         }
+      } catch (versionsErr) {
+        console.warn('[Extraction] Extraction envelope lookup threw during session restore:', versionsErr?.message || versionsErr);
       }
 
       const alreadyApproved = (items || []).filter(item =>
         item.status === 'ready_for_review' && documentsById.get(item.document_id)?.status === 'Verified');
+      let sessionClosedDuringSync = false;
       for (const item of alreadyApproved) {
         const { error: syncError } = await supabase.rpc('update_extraction_review_session_item', {
           p_user_id: req.user.id,
@@ -257,18 +289,28 @@ router.get('/review-sessions/active', async (req, res) => {
           p_document_id: item.document_id,
           p_error_message: null,
         });
-        if (syncError) throw syncError;
+        if (syncError) {
+          if (syncError.code === 'P0002') {
+            sessionClosedDuringSync = true;
+            console.warn('[Extraction] Session or item closed during restore reconciliation:', syncError.message);
+            break;
+          }
+          console.warn('[Extraction] Non-fatal error reconciling verified review item:', syncError.code || '', syncError.message);
+          continue;
+        }
         reconciledItemIds.add(item.id);
       }
-      if (alreadyApproved.length) {
+      if (reconciledItemIds.size > 0 || sessionClosedDuringSync) {
         const refreshed = await supabase.from('extraction_review_sessions')
           .select('id, client_id, status, created_at, updated_at')
           .eq('user_id', req.user.id)
           .eq('status', 'active')
-          .maybeSingle();
+          .order('updated_at', { ascending: false })
+          .limit(1);
         if (refreshed.error) throw refreshed.error;
-        if (!refreshed.data) return res.json({ success: true, data: null });
-        session = refreshed.data;
+        const refreshedSession = Array.isArray(refreshed.data) ? refreshed.data[0] || null : refreshed.data || null;
+        if (!refreshedSession) return res.json({ success: true, data: null });
+        session = refreshedSession;
       }
     }
 
@@ -286,11 +328,12 @@ router.get('/review-sessions/active', async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('[Extraction] Could not restore the active review session:', error.message);
-    return res.status(error.status || 503).json({
-      success: false,
-      message: 'The active extraction review session could not be restored. Your cloud documents remain unchanged.',
-    });
+    return sendReviewSessionError(
+      res,
+      'Could not restore the active review session',
+      error,
+      'The active extraction review session could not be restored. Your cloud documents remain unchanged.',
+    );
   }
 });
 
@@ -316,8 +359,7 @@ router.post('/review-sessions', async (req, res) => {
     }
     return res.status(201).json({ success: true, data });
   } catch (error) {
-    console.error('[Extraction] Could not start review session:', error.message);
-    return res.status(503).json({ success: false, message: 'The review session could not be started. No files were processed.' });
+    return sendReviewSessionError(res, 'Could not start review session', error, 'The review session could not be started. No files were processed.');
   }
 });
 
@@ -365,8 +407,7 @@ router.post('/review-sessions/:sessionId/items', async (req, res) => {
     }
     return res.status(201).json({ success: true, data: data || [] });
   } catch (error) {
-    console.error('[Extraction] Could not append review queue items:', error.message);
-    return res.status(503).json({ success: false, message: 'The review queue could not be saved.' });
+    return sendReviewSessionError(res, 'Could not append review queue items', error, 'The review queue could not be saved.');
   }
 });
 
@@ -398,8 +439,7 @@ router.patch('/review-sessions/:sessionId/items/:itemId', async (req, res) => {
     }
     return res.json({ success: true, data });
   } catch (error) {
-    console.error('[Extraction] Could not update review queue item:', error.message);
-    return res.status(503).json({ success: false, message: 'The review queue status could not be saved.' });
+    return sendReviewSessionError(res, 'Could not update review queue item', error, 'The review queue status could not be saved.');
   }
 });
 
@@ -421,8 +461,7 @@ router.delete('/review-sessions/:sessionId', async (req, res) => {
     }
     return res.json({ success: true, data });
   } catch (error) {
-    console.error('[Extraction] Could not cancel review session:', error.message);
-    return res.status(503).json({ success: false, message: 'The review session could not be cancelled.' });
+    return sendReviewSessionError(res, 'Could not cancel review session', error, 'The review session could not be cancelled.');
   }
 });
 
@@ -494,6 +533,16 @@ router.get('/jobs/:jobId', async (req, res) => {
       .maybeSingle();
     if (error) throw error;
     if (!data) return res.status(404).json({ success: false, message: 'Extraction job not found.' });
+    if (data.status === 'completed') {
+      const ownedClientIds = await getOwnedClientIds(req.user.id);
+      const { data: document, error: documentError } = await supabase.from('documents_metadata')
+        .select('id, extracted_data, current_extraction_version, extraction_status, category, confidence_score')
+        .eq('id', data.document_id)
+        .in('client_id', ownedClientIds.length ? ownedClientIds : ['00000000-0000-0000-0000-000000000000'])
+        .maybeSingle();
+      if (documentError) throw documentError;
+      return res.json({ success: true, data: { ...data, result: document || null } });
+    }
     return res.json({ success: true, data });
   } catch (error) {
     console.error('[Extraction] Could not load extraction job status:', error.message);
@@ -692,6 +741,7 @@ router.post('/local-provider-result', async (req, res) => {
       document,
       data: finalData,
       category,
+      queueAttempt: req.extractionJobAttempt || null,
       versionKind: document.current_extraction_version ? 'ai_rerun' : 'ai',
       providerScore: parsed.providerPayload?.model_overall_confidence
         ?? parsed.providerPayload?.accuracy_score
@@ -721,6 +771,7 @@ router.post('/local-provider-result', async (req, res) => {
       })
       .eq('id', document.id)
       .eq('client_id', document.client_id)
+      .eq('current_extraction_version', versionResult.version.version_number)
       .select()
       .single();
     if (updateError) throw updateError;
@@ -820,6 +871,17 @@ async function processExtractionRequest(req, res) {
   let ownedDocument = null;
   let extractionClaimed = false;
   let extractionRunId = null;
+  let deterministicRunId = null;
+  const reconcileAfterSyncExtraction = async (document) => {
+    if (req.internalQueueWorker) return;
+    try {
+      const fy = fyFromAssessmentYear(document.assessment_year);
+      if (!fy) return;
+      await reconcileClientCase({ firmId: req.user.id, clientId: document.client_id, fy });
+    } catch (error) {
+      console.error(`[Extraction] Reconciliation failed for client=${document.client_id}:`, error.message);
+    }
+  };
   try {
     // Step 1: Fetch document metadata from Supabase (or fallback)
     let doc = null;
@@ -911,28 +973,23 @@ async function processExtractionRequest(req, res) {
       && !req.internalQueueWorker
       && !preferLocalOpenRouter
       && pdfPassword === undefined) {
-      const { error: queueCategoryError } = await supabase.from('documents_metadata')
-        .update({ category: docCategory, extraction_error: null, updated_at: new Date().toISOString() })
-        .eq('id', doc.id)
-        .eq('client_id', doc.client_id);
-      if (queueCategoryError) throw queueCategoryError;
+      let providerModel = null;
+      if (isGeminiDocumentProcessingApproved()) {
+        try {
+          providerModel = (await getGeminiConfig(req.user.id)).model || null;
+        } catch (configError) {
+          // Preserve deterministic extraction availability; provider setup errors
+          // are handled if the deterministic result needs fallback.
+          providerModel = 'unavailable';
+        }
+      }
       const job = await enqueueExtractionJob({
         firmId: req.user.id,
         document: doc,
         category: docCategory,
         preferLocalOpenRouter,
+        providerModel,
       });
-      const { error: queuedStateError } = await supabase.from('documents_metadata')
-        .update({
-          category: docCategory,
-          extraction_status: 'queued',
-          pipeline_state: 'RECEIVED',
-          extraction_error: null,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', doc.id)
-        .eq('client_id', doc.client_id);
-      if (queuedStateError) throw queuedStateError;
       return res.status(202).json({
         success: true,
         code: 'EXTRACTION_QUEUED',
@@ -963,6 +1020,16 @@ async function processExtractionRequest(req, res) {
     if (categoryError) throw categoryError;
 
     // Every format passes the isolated intake/security and deterministic worker before provider extraction.
+    const deterministicRunStartedAt = Date.now();
+    deterministicRunId = await startExtractionRun({
+      userId: req.user.id,
+      document: doc,
+      provider: 'deterministic_worker',
+      model: 'orvexa-python-worker',
+      schemaVersion: `${docCategory.toLowerCase()}-v${EXTRACTION_CONTRACT_VERSION}`,
+      usageSource: 'unknown',
+    });
+    extractionRunId = deterministicRunId;
     try {
       const fileBuffer = await downloadDocument(doc.storage_bucket, doc.storage_object_path);
       const workerResult = await runPythonExtractionWorker({
@@ -976,6 +1043,14 @@ async function processExtractionRequest(req, res) {
         pdfPassword,
       });
       const workerDisposition = getWorkerDisposition(workerResult);
+      const workerRejected = workerDisposition === 'quarantined' || workerDisposition === 'awaiting_password';
+      await finishExtractionRun(deterministicRunId, {
+        status: workerRejected ? 'failed' : 'succeeded',
+        durationMs: Date.now() - deterministicRunStartedAt,
+        errorCode: workerRejected ? workerResult.error?.code || workerDisposition.toUpperCase() : null,
+        errorMessage: workerRejected ? workerResult.error?.message : null,
+      });
+      extractionRunId = null;
 
       const categoryMismatch = getClassificationMismatch(workerResult, docCategory);
       if (categoryMismatch) {
@@ -1059,6 +1134,8 @@ async function processExtractionRequest(req, res) {
               document: doc,
               data: mapped.extractedData,
               category: docCategory,
+              extractionRunId: deterministicRunId,
+              queueAttempt: req.extractionJobAttempt || null,
               versionKind: 'deterministic',
               fieldConfidence: mapped.fieldConfidence,
               fieldEvidence: mapped.fieldEvidence,
@@ -1080,7 +1157,10 @@ async function processExtractionRequest(req, res) {
                 updated_at: new Date().toISOString(),
               })
               .eq('id', doc.id)
-              .eq('client_id', doc.client_id);
+              .eq('client_id', doc.client_id)
+              .eq('current_extraction_version', deterministicVersionResult.version.version_number)
+              .select('id')
+              .single();
             if (deterministicUpdateError) throw deterministicUpdateError;
           }
           if (!coverage.complete && preferLocalOpenRouter && !pdfPassword) {
@@ -1102,6 +1182,8 @@ async function processExtractionRequest(req, res) {
               document: doc,
               data: mapped.extractedData,
               category: docCategory,
+              extractionRunId: deterministicRunId,
+              queueAttempt: req.extractionJobAttempt || null,
               versionKind: 'deterministic',
               fieldConfidence: mapped.fieldConfidence,
               fieldEvidence: mapped.fieldEvidence,
@@ -1123,9 +1205,11 @@ async function processExtractionRequest(req, res) {
               })
               .eq('id', doc.id)
               .eq('client_id', doc.client_id)
+              .eq('current_extraction_version', versionResult.version.version_number)
               .select()
               .single();
             if (updateErr) throw updateErr;
+            await reconcileAfterSyncExtraction(doc);
             return res.json({
               success: true,
               source: 'deterministic_worker',
@@ -1203,6 +1287,7 @@ async function processExtractionRequest(req, res) {
       downloadFn: downloadDocument,
       supabaseClient: supabase,
       extractionRunId,
+      queueAttempt: req.extractionJobAttempt || null,
       fieldAliases,
       deterministicData: deterministicHybridContext?.data || {},
       deterministicEvidence: deterministicHybridContext?.evidence || {},
@@ -1225,6 +1310,7 @@ async function processExtractionRequest(req, res) {
       })
       .eq('id', doc.id)
       .eq('client_id', doc.client_id)
+      .eq('current_extraction_version', versionResult.version.version_number)
       .select().single();
     if (updateErr) throw updateErr;
 
@@ -1248,6 +1334,8 @@ async function processExtractionRequest(req, res) {
       providerRequestId,
     });
 
+    await reconcileAfterSyncExtraction(doc);
+
     // Step 6: Increment AI call counter for this client
     try {
       const { error: rpcErr } = await supabase.rpc('increment_client_ai_calls', { cid: doc.client_id });
@@ -1267,7 +1355,8 @@ async function processExtractionRequest(req, res) {
     });
 
   } catch (err) {
-    if (extractionClaimed && ownedDocument && supabase) {
+    const extractionCancelled = err.code === '57014';
+    if (extractionClaimed && ownedDocument && supabase && !extractionCancelled) {
       try {
         await supabase.from('documents_metadata')
           .update({
@@ -1277,27 +1366,50 @@ async function processExtractionRequest(req, res) {
             updated_at: new Date().toISOString(),
           })
           .eq('id', ownedDocument.id)
-          .eq('client_id', ownedDocument.client_id);
+          .eq('client_id', ownedDocument.client_id)
+          .is('extraction_cancel_requested_at', null);
       } catch (statusError) {
         console.warn('[Extraction] Could not record failed extraction status:', statusError.message);
       }
     }
     await finishExtractionRun(extractionRunId, {
-      status: 'failed',
+      status: extractionCancelled ? 'cancelled' : 'failed',
       durationMs: Date.now() - startTime,
       errorCode: err.code || (err.status ? String(err.status) : 'EXTRACTION_FAILED'),
       errorMessage: err.message,
     });
     console.error('[Extraction] Error:', err.message);
-    res.status(Number.isInteger(err.status) ? err.status : 500).json({
+    res.status(extractionCancelled ? 409 : (Number.isInteger(err.status) ? err.status : 500)).json({
       success: false,
-      ...(typeof err.code === 'string' ? { code: err.code } : {}),
+      ...(extractionCancelled ? { code: 'EXTRACTION_CANCELLED' } : (typeof err.code === 'string' ? { code: err.code } : {})),
       message: err.message,
     });
   }
 }
 
 router.post('/process', processExtractionRequest);
+
+router.post('/cancel', async (req, res) => {
+  const documentId = req.body?.documentId;
+  if (typeof documentId !== 'string' || !REVIEW_SESSION_UUID.test(documentId)) {
+    return res.status(400).json({ success: false, message: 'A valid documentId is required.' });
+  }
+  if (!isConnected || !supabase) {
+    return res.status(503).json({ success: false, message: 'Extraction cancellation requires the cloud database.' });
+  }
+  try {
+    const { data, error } = await supabase.rpc('cancel_document_extraction', {
+      p_user_id: req.user.id,
+      p_document_id: documentId,
+    });
+    if (error?.code === 'P0002') return res.status(404).json({ success: false, message: 'Document not found.' });
+    if (error) throw error;
+    return res.json({ success: true, source: 'supabase', data });
+  } catch (error) {
+    console.error('[Extraction] Could not cancel document extraction:', error.message);
+    return res.status(503).json({ success: false, message: 'The extraction could not be cancelled safely.' });
+  }
+});
 
 router.post('/review', async (req, res) => {
   const { documentId, correctedData, existingInvoiceId } = req.body || {};

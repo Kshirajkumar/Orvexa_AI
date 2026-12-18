@@ -1187,6 +1187,7 @@ export async function uploadDocument(payload: {
     throw new Error(json.message || `The file could not be uploaded (HTTP ${res.status}).`);
   }
 
+
   return json;
 }
 
@@ -1337,6 +1338,49 @@ async function runBackendDocumentExtraction(
     );
   }
 
+  if (res.status === 202 && json.code === 'EXTRACTION_QUEUED') {
+    const jobId = json.data?.jobId;
+    if (typeof jobId !== 'string') throw new Error('The extraction queue returned an invalid job identifier.');
+    const deadline = Date.now() + 10 * 60 * 1000;
+    while (Date.now() < deadline) {
+      await delayApiRetry(1500, signal || new AbortController().signal);
+      let statusResponse: Response;
+      try {
+        statusResponse = await fetch(`${API_BASE_URL}/extraction/jobs/${encodeURIComponent(jobId)}`, {
+          headers: authHeaders(),
+          signal,
+        });
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') throw error;
+        throw new Error('The extraction job status is unavailable. Refresh the extraction queue to check its progress.');
+      }
+      let statusJson: any;
+      try { statusJson = await statusResponse.json(); } catch {
+        throw new Error(`The extraction service returned an invalid job status (HTTP ${statusResponse.status}).`);
+      }
+      if (!statusResponse.ok || !statusJson.success) {
+        throw new ExtractionRequestError(statusJson.message || 'The extraction job status could not be loaded.', statusResponse.status);
+      }
+      const job = statusJson.data;
+      if (job.status === 'completed') {
+        if (!job.result?.extracted_data || typeof job.result.extracted_data !== 'object') {
+          throw new Error('Extraction completed, but the saved review fields could not be loaded. Refresh the document before retrying.');
+        }
+        return { success: true, source: 'supabase', message: 'Document extracted. Review all values before use.', data: job.result };
+      }
+      if (job.status === 'awaiting_password') {
+        throw new ExtractionRequestError(job.dead_letter_reason || 'This PDF is password-protected.', 409, 'AWAITING_PASSWORD');
+      }
+      if (job.status === 'cancelled') {
+        throw new ExtractionRequestError('Extraction was cancelled.', 409, 'EXTRACTION_CANCELLED');
+      }
+      if (['dead_letter', 'failed'].includes(job.status)) {
+        throw new ExtractionRequestError(job.dead_letter_reason || 'The extraction job did not complete.', 422, job.status.toUpperCase());
+      }
+    }
+    throw new ExtractionRequestError('Extraction is still running in the background. Refresh the queue to check its status.', 408, 'EXTRACTION_STILL_RUNNING');
+  }
+
   return json;
 }
 
@@ -1478,16 +1522,33 @@ async function extractionSessionRequest(url: string, method: string, body?: unkn
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
-    throw new Error('The durable extraction review service is unavailable. Your stored source files are unchanged.');
+    throw new ExtractionRequestError(
+      'The durable extraction review service is unavailable. Your stored source files are unchanged.',
+      0,
+      'NETWORK_UNAVAILABLE',
+      { retryable: true },
+    );
   }
   let result: any;
   try {
     result = await response.json();
   } catch {
-    throw new Error(`The extraction review service returned an invalid response (HTTP ${response.status}).`);
+    throw new ExtractionRequestError(
+      `The extraction review service returned an invalid response (HTTP ${response.status}).`,
+      response.status,
+      'INVALID_RESPONSE',
+      { retryable: response.status >= 500 },
+    );
   }
   if (!response.ok || !result.success) {
-    throw new Error(result.message || `The extraction review request failed (HTTP ${response.status}).`);
+    throw new ExtractionRequestError(
+      result.message || `The extraction review request failed (HTTP ${response.status}).`,
+      response.status,
+      typeof result.code === 'string' ? result.code : undefined,
+      {
+        retryable: typeof result.retryable === 'boolean' ? result.retryable : response.status >= 500,
+      },
+    );
   }
   return result.data;
 }
@@ -1531,6 +1592,24 @@ export async function updateExtractionReviewSessionItem(
 
 export async function cancelExtractionReviewSession(sessionId: string): Promise<void> {
   await extractionSessionRequest(`/extraction/review-sessions/${encodeURIComponent(sessionId)}`, 'DELETE');
+}
+
+export async function cancelDocumentExtraction(documentId: string): Promise<{ status: string; cancelled: boolean }> {
+  const response = await fetchApiRequest(`${API_BASE_URL}/extraction/cancel`, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: JSON.stringify({ documentId }),
+  });
+  let result: any;
+  try {
+    result = await response.json();
+  } catch {
+    throw new Error(`The extraction service returned an invalid cancellation response (HTTP ${response.status}).`);
+  }
+  if (!response.ok || !result.success || typeof result.data?.cancelled !== 'boolean') {
+    throw new Error(result.message || `The extraction could not be cancelled (HTTP ${response.status}).`);
+  }
+  return result.data;
 }
 
 export interface ExtractionFieldAlias {
