@@ -42,6 +42,7 @@ COPY packages/extraction-contracts/ /app/packages/extraction-contracts/
 COPY services/backend/ ./
 
 ENV ORVEXA_REQUIRE_MALWARE_SCAN=true
+ENV ORVEXA_CLAMAV_BIN=/usr/bin/clamscan
 
 RUN chown -R 10001:10001 /app /opt/orvexa-paddle-models
 USER 10001

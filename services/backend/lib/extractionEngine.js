@@ -49,8 +49,12 @@ async function saveExtractionVersion({
   confidenceSource = 'provider',
   validationWarnings = [],
   extractionRunId = null,
+  queueAttempt = null,
   supabaseClient = defaultSupabase,
 }) {
+  if (queueAttempt && (typeof queueAttempt.jobId !== 'string' || !Number.isInteger(queueAttempt.attemptId))) {
+    throw new Error('Extraction queue attempt identity is invalid.');
+  }
   const envelope = buildExtractionEnvelope({
     data,
     category,
@@ -73,7 +77,7 @@ async function saveExtractionVersion({
     sha256: document.file_sha256,
   });
   if (extractionRunId) envelope.extraction_run_id = extractionRunId;
-  const { data: version, error } = await supabaseClient.rpc('save_extraction_version', {
+  const { data: versionData, error } = await supabaseClient.rpc('save_extraction_version', {
     p_user_id: userId,
     p_document_id: document.id,
     p_version_kind: versionKind,
@@ -84,8 +88,14 @@ async function saveExtractionVersion({
     p_base_version: baseVersion,
     p_note: note,
     p_changed_field_paths: [],
+    p_job_id: queueAttempt?.jobId || null,
+    p_attempt_id: Number.isInteger(queueAttempt?.attemptId) ? queueAttempt.attemptId : null,
   });
   if (error) throw error;
+  const version = Array.isArray(versionData) ? versionData[0] : versionData;
+  if (!version?.id || version.document_id !== document.id || !Number.isInteger(version.version_number)) {
+    throw new Error('Extraction version persistence returned an invalid result.');
+  }
   return { envelope, version };
 }
 
@@ -274,6 +284,7 @@ async function processDocumentExtraction({
   deterministicEvidence = {},
   deterministicConfidence = {},
   deterministicWarnings = [],
+  queueAttempt = null,
 }) {
   const docCategory = category || document.category || 'General';
   if (!SUPPORTED_EXTRACTION_CATEGORIES.includes(docCategory)) {
@@ -343,6 +354,7 @@ async function processDocumentExtraction({
     aliasMappings,
     validationWarnings,
     extractionRunId,
+    queueAttempt,
     supabaseClient,
   });
 

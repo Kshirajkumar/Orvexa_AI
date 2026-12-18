@@ -24,9 +24,9 @@ function getConfiguredGeminiUsageCost(inputTokens, outputTokens, env = process.e
   };
 }
 
-async function startExtractionRun({ userId, document, provider, model, schemaVersion, usageSource = 'unknown' }) {
-  if (!supabase || !document?.id || !document?.client_id) return null;
-  const { data, error } = await supabase.from('extraction_runs').insert([{
+async function startExtractionRun({ userId, document, provider, model, schemaVersion, usageSource = 'unknown', supabaseClient = supabase }) {
+  if (!supabaseClient || !document?.id || !document?.client_id) return null;
+  const { data, error } = await supabaseClient.from('extraction_runs').insert([{
     user_id: userId,
     client_id: document.client_id,
     document_id: document.id,
@@ -43,9 +43,9 @@ async function startExtractionRun({ userId, document, provider, model, schemaVer
   return data?.id || null;
 }
 
-async function finishExtractionRun(runId, { status, inputTokens = 0, outputTokens = 0, costUsd = 0, costSource = 'unknown', durationMs = null, providerRequestId = null, errorCode = null, errorMessage = null }) {
-  if (!supabase || !runId) return false;
-  const { error } = await supabase.from('extraction_runs').update({
+async function finishExtractionRun(runId, { status, inputTokens = 0, outputTokens = 0, costUsd = 0, costSource = 'unknown', durationMs = null, providerRequestId = null, errorCode = null, errorMessage = null, supabaseClient = supabase }) {
+  if (!supabaseClient || !runId) return false;
+  const { error } = await supabaseClient.from('extraction_runs').update({
     status,
     input_tokens: Number.isSafeInteger(inputTokens) && inputTokens >= 0 ? inputTokens : 0,
     output_tokens: Number.isSafeInteger(outputTokens) && outputTokens >= 0 ? outputTokens : 0,

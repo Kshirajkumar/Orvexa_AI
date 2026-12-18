@@ -41,6 +41,8 @@ const { getRequestAttribution } = require('./lib/requestAttribution');
 const { corsOptions } = require('./lib/corsPolicy');
 const logger = require('./lib/logger');
 const { checkPythonExtractionWorker, stopWarmWorkerDaemon } = require('./lib/pythonExtractionBridge');
+const { checkExtractionReadiness } = require('./lib/extractionReadiness');
+const { getStorageBucket } = require('./lib/documentStorage');
 const {
   getKeepAliveStatus,
   keepAliveActivityMiddleware,
@@ -71,7 +73,7 @@ app.use(cors(corsOptions));
 app.use('/api/v1/public/website', express.json({ limit: '64kb' }));
 // Authenticate large-payload routes before parsing >1 MB JSON bodies so
 // unauthenticated callers cannot force 25 MB / 5 MB buffering.
-app.use('/api/v1/documents', requireAuth, express.json({ limit: '25mb' }));
+app.use('/api/v1/documents', requireAuth, express.json({ limit: '30mb' }));
 app.use('/api/v1/telegram', express.json({ limit: '2mb' }));
 app.use('/telegram', express.json({ limit: '2mb' }));
 app.use(express.json({ limit: DEFAULT_BODY_LIMIT, verify: captureWhatsAppWebhookBody }));
@@ -134,13 +136,26 @@ app.get('/api/v1/health', (_req, res) => {
 
 // Readiness verifies the dependency required by document extraction without exposing ops data.
 app.get('/api/v1/health/ready', async (_req, res) => {
-  const extractionWorker = await checkPythonExtractionWorker();
-  const ready = extractionWorker.status === 'ready';
-  res.status(ready ? 200 : 503).json({
-    status: ready ? 'ok' : 'not_ready',
-    service: 'Orvexa Backend API',
-    extractionWorker: { status: extractionWorker.status, code: extractionWorker.code || null },
-  });
+  try {
+    const extractionWorker = await checkPythonExtractionWorker();
+    const readiness = await checkExtractionReadiness({
+      supabase,
+      isConnected,
+      workerReady: extractionWorker.status === 'ready',
+      bucketName: getStorageBucket(),
+      queueEnabled: process.env.EXTRACTION_ASYNC_ENABLED === 'true',
+      requireMalwareScan: process.env.ORVEXA_REQUIRE_MALWARE_SCAN === 'true',
+      clamAvBin: process.env.ORVEXA_CLAMAV_BIN || '',
+    });
+    const ready = readiness.status === 'ready';
+    res.status(ready ? 200 : 503).json({
+      status: ready ? 'ok' : 'not_ready',
+      service: 'Orvexa Backend API',
+      dependencies: readiness.dependencies,
+    });
+  } catch {
+    res.status(503).json({ status: 'not_ready', service: 'Orvexa Backend API' });
+  }
 });
 
 function requireOpsToken(req, res, next) {

@@ -308,11 +308,12 @@ export function ExtractPage() {
   const inputRef = useRef<HTMLInputElement>(null);
 
   const [clientId, setClientId] = useState(s.clients[0]?.id || '');
-  const [category, setCategory] = useState('GST');
+  const [category, setCategory] = useState('');
+  const [purposeError, setPurposeError] = useState(false);
+  const [purposeShake, setPurposeShake] = useState(false);
   const [assessmentYear, setAssessmentYear] = useState(CURRENT_SUPPORTED_ASSESSMENT_YEAR);
   const [sourceMode, setSourceMode] = useState<SourceMode>('upload');
   const [stagedFiles, setStagedFiles] = useState<File[]>([]);
-  const [stagedCategories, setStagedCategories] = useState<Record<string, string>>({});
   const [pastedFile, setPastedFile] = useState<File | null>(null);
   const [pastedPreviewUrl, setPastedPreviewUrl] = useState<string | null>(null);
   const [pasteCardNote, setPasteCardNote] = useState('');
@@ -323,7 +324,6 @@ export function ExtractPage() {
   const [rawError, setRawError] = useState('');
   const [rawSearch, setRawSearch] = useState('');
   const [selectedRawIds, setSelectedRawIds] = useState<string[]>([]);
-  const [rawCategories, setRawCategories] = useState<Record<string, string>>({});
   const [rawRefreshNonce, setRawRefreshNonce] = useState(0);
 
   const [queue, setQueue] = useState<QueueItem[]>([]);
@@ -356,6 +356,7 @@ export function ExtractPage() {
   queueRef.current = queue;
   const queueRunningRef = useRef(false);
   const requestController = useRef<AbortController | null>(null);
+  const setupCardRef = useRef<HTMLElement | null>(null);
   const pasteConfirmButtonRef = useRef<HTMLButtonElement | null>(null);
   const cancelRequested = useRef(false);
   const timeoutReached = useRef(false);
@@ -376,10 +377,7 @@ export function ExtractPage() {
   );
   const isBusy = Boolean(activeItem);
   const isItrCategory = category === 'ITR1' || category === 'ITR2';
-  const selectedCategories = sourceMode === 'upload'
-    ? stagedFiles.map((file) => stagedCategories[localFileKey(file)] || category)
-    : selectedRawIds.map((id) => rawCategories[id] || category);
-  const needsAssessmentYear = isItrCategory || selectedCategories.some((value) => value === 'ITR1' || value === 'ITR2');
+  const needsAssessmentYear = isItrCategory;
 
   const activeResultItem = useMemo(() => {
     if (activeResultId) {
@@ -478,7 +476,7 @@ export function ExtractPage() {
   }, [clientId, s.clients]);
 
   useEffect(() => {
-    if (!aliasesOpen) return undefined;
+    if (!aliasesOpen || !category) return undefined;
     let active = true;
     setAliasesLoading(true);
     setAliasError('');
@@ -721,6 +719,21 @@ export function ExtractPage() {
     [visibleRawFiles],
   );
 
+  function triggerPurposePrompt() {
+    setPurposeError(true);
+    setPurposeShake(false);
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => setPurposeShake(true));
+    });
+    setupCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function selectCategory(nextCategory: string) {
+    setCategory(nextCategory);
+    setPurposeError(false);
+    setPurposeShake(false);
+  }
+
   function addLocalFiles(fileList: FileList | File[] | null | undefined) {
     if (!fileList || isBusy) return;
     const incoming = Array.from(fileList);
@@ -751,10 +764,6 @@ export function ExtractPage() {
 
     if (accepted.length) {
       setStagedFiles((prev) => [...prev, ...accepted]);
-      setStagedCategories((prev) => ({
-        ...prev,
-        ...Object.fromEntries(accepted.map((file) => [localFileKey(file), category])),
-      }));
     }
     if (rejectedMessages.length) {
       setNoticeMessage({ kind: 'error', text: rejectedMessages.slice(0, 2).join(' ') });
@@ -767,21 +776,9 @@ export function ExtractPage() {
   function removeStagedFile(target: File) {
     const key = localFileKey(target);
     setStagedFiles((prev) => prev.filter((item) => localFileKey(item) !== key));
-    setStagedCategories((prev) => {
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
   }
 
   function toggleRawFile(documentId: string) {
-    if (!selectedRawIds.includes(documentId)) {
-      const rawDocument = rawFiles.find((item) => item.documentId === documentId);
-      const suggestedCategory = CATEGORIES.some(([value]) => value === rawDocument?.category)
-        ? rawDocument?.category || category
-        : category;
-      setRawCategories((prev) => ({ ...prev, [documentId]: suggestedCategory }));
-    }
     setSelectedRawIds((prev) =>
       prev.includes(documentId) ? prev.filter((id) => id !== documentId) : [...prev, documentId],
     );
@@ -795,17 +792,6 @@ export function ExtractPage() {
       setSelectedRawIds((prev) => prev.filter((id) => !supportedVisibleRawIds.includes(id)));
     } else {
       setSelectedRawIds((prev) => Array.from(new Set([...prev, ...supportedVisibleRawIds])));
-      setRawCategories((prev) => ({
-        ...prev,
-        ...Object.fromEntries(supportedVisibleRawIds
-          .filter((id) => !prev[id])
-          .map((id) => {
-            const rawDocument = rawFiles.find((item) => item.documentId === id);
-            return [id, CATEGORIES.some(([value]) => value === rawDocument?.category)
-              ? rawDocument?.category || category
-              : category];
-          })),
-      }));
     }
   }
 
@@ -1138,10 +1124,8 @@ export function ExtractPage() {
 
       if (durableItems[0].source === 'upload') {
         setStagedFiles([]);
-        setStagedCategories({});
       } else {
         setSelectedRawIds([]);
-        setRawCategories({});
       }
       void runQueue();
       return true;
@@ -1169,7 +1153,11 @@ export function ExtractPage() {
   function startExtraction() {
     if (!client || connectionState === 'offline' || queueRunningRef.current || isBusy) return;
     if (!sessionRestoreReady || sessionStarting) return;
-    if (selectedCategories.some((value) => value === 'ITR1' || value === 'ITR2') && !assessmentYear) {
+    if (!category) {
+      triggerPurposePrompt();
+      return;
+    }
+    if (isItrCategory && !assessmentYear) {
       setNoticeMessage({ kind: 'warning', text: 'Select an assessment year before extracting ITR documents.' });
       return;
     }
@@ -1185,7 +1173,6 @@ export function ExtractPage() {
     if (sourceMode === 'upload') {
       if (!stagedFiles.length) return;
       for (const localFile of stagedFiles) {
-        const itemCategory = stagedCategories[localFileKey(localFile)] || category;
         const key = `file:${localFileKey(localFile)}`;
         if (existingActiveKeys.has(key)) continue;
         existingActiveKeys.add(key);
@@ -1197,8 +1184,8 @@ export function ExtractPage() {
           fileName: localFile.name,
           fileSizeBytes: localFile.size,
           localFile,
-          category: itemCategory,
-          assessmentYear: itemCategory === 'ITR1' || itemCategory === 'ITR2' ? assessmentYear : undefined,
+          category,
+          assessmentYear: isItrCategory ? assessmentYear : undefined,
           status: 'queued',
           progress: 0,
         });
@@ -1208,7 +1195,6 @@ export function ExtractPage() {
       for (const docId of selectedRawIds) {
         const rawDoc = rawFiles.find((item) => item.documentId === docId);
         if (!rawDoc || !rawDoc.isSupportedFormat) continue;
-        const itemCategory = rawCategories[docId] || category;
         const key = `doc:${rawDoc.documentId}`;
         if (existingActiveKeys.has(key)) continue;
         existingActiveKeys.add(key);
@@ -1221,8 +1207,8 @@ export function ExtractPage() {
           fileSizeBytes: rawDoc.sizeBytes,
           folderPath: rawDoc.folderPath,
           documentId: rawDoc.documentId,
-          category: itemCategory,
-          assessmentYear: itemCategory === 'ITR1' || itemCategory === 'ITR2' ? assessmentYear : undefined,
+          category,
+          assessmentYear: isItrCategory ? assessmentYear : undefined,
           status: 'queued',
           progress: 0,
         });
@@ -1239,6 +1225,11 @@ export function ExtractPage() {
 
   function startPastedExtraction() {
     if (!pastedFile || !client || connectionState === 'offline' || queueRunningRef.current || isBusy) return;
+    if (!category) {
+      clearPastedFile();
+      triggerPurposePrompt();
+      return;
+    }
     if (isItrCategory && !assessmentYear) {
       setNoticeMessage({ kind: 'warning', text: 'Select an assessment year before extracting ITR documents.' });
       return;
@@ -1394,7 +1385,7 @@ export function ExtractPage() {
   }
 
   async function addPracticeAlias() {
-    if (!aliasLabelDraft.trim() || !aliasCanonicalDraft || aliasSavePending) return;
+    if (!category || !aliasLabelDraft.trim() || !aliasCanonicalDraft || aliasSavePending) return;
     setAliasSavePending(true);
     setAliasError('');
     try {
@@ -1541,7 +1532,15 @@ export function ExtractPage() {
       ) : (
         <div className="extract-layout">
           <div className="extract-left-col">
-            <section className="card extract-setup-card">
+            <section
+              ref={setupCardRef}
+              className={`card extract-setup-card${purposeError ? ' purpose-required' : ''}${purposeShake ? ' purpose-shake' : ''}`}
+              onAnimationEnd={(event) => {
+                if (event.target === event.currentTarget && event.animationName === 'extractCardShake') {
+                  setPurposeShake(false);
+                }
+              }}
+            >
               <div className="card-h">
                 <div>
                   <span className="section-kicker">01 / CLIENT &amp; TYPE</span>
@@ -1620,7 +1619,7 @@ export function ExtractPage() {
                         key={value}
                         type="button"
                         className={`extract-suggested-pill${category === value ? ' active' : ''}`}
-                        onClick={() => setCategory(value)}
+                        onClick={() => selectCategory(value)}
                         disabled={isBusy}
                       >
                         <Icon name={value === 'GST' ? 'file' : 'scan'} size={11} />
@@ -1631,13 +1630,19 @@ export function ExtractPage() {
                 )}
 
                 <label className="extract-label">Document type</label>
+                {purposeError && (
+                  <div className="extract-purpose-alert" role="alert">
+                    <Icon name="bell" size={13} />
+                    <span>Please select the file purpose</span>
+                  </div>
+                )}
                 <div className="category-grid">
                   {CATEGORIES.map(([value, label]) => (
                     <button
                       key={value}
                       type="button"
                       className={'category-choice' + (category === value ? ' selected' : '')}
-                      onClick={() => setCategory(value)}
+                      onClick={() => selectCategory(value)}
                       disabled={isBusy}
                     >
                       <span>{label}</span>
@@ -1652,7 +1657,7 @@ export function ExtractPage() {
                     type="button"
                     className="btn gh sm"
                     onClick={() => setAliasesOpen((open) => !open)}
-                    disabled={isBusy}
+                    disabled={isBusy || !category}
                     aria-expanded={aliasesOpen}
                   >
                     {aliasesOpen ? 'Hide field aliases' : 'Manage field aliases'}
@@ -1812,7 +1817,7 @@ export function ExtractPage() {
                       <div className="extract-staged-list" aria-label="Selected local files">
                         <div className="extract-staged-head">
                           <span>Staged files ({stagedFiles.length})</span>
-                          <button type="button" className="btn gh xs" onClick={() => { setStagedFiles([]); setStagedCategories({}); }} disabled={isBusy}>
+                          <button type="button" className="btn gh xs" onClick={() => setStagedFiles([])} disabled={isBusy}>
                             Clear all
                           </button>
                         </div>
@@ -1823,18 +1828,6 @@ export function ExtractPage() {
                               <b title={item.name}>{item.name}</b>
                               <small>{formatSize(item.size)}</small>
                             </div>
-                            <select
-                              className="extract-file-purpose"
-                              aria-label={`Purpose for ${item.name}`}
-                              value={stagedCategories[localFileKey(item)] || category}
-                              onChange={(event) => setStagedCategories((prev) => ({
-                                ...prev,
-                                [localFileKey(item)]: event.target.value,
-                              }))}
-                              disabled={isBusy}
-                            >
-                              {CATEGORIES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                            </select>
                             <button
                               type="button"
                               className="icon-btn"
@@ -1953,28 +1946,6 @@ export function ExtractPage() {
                                 </div>
                               </div>
                             </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                    {selectedRawIds.length > 0 && (
-                      <div className="extract-selected-purposes" aria-label="Selected file purposes">
-                        <b>Choose a purpose for each selected file</b>
-                        {selectedRawIds.map((id) => {
-                          const rawDocument = rawFiles.find((item) => item.documentId === id);
-                          if (!rawDocument) return null;
-                          return (
-                            <label className="extract-selected-purpose" key={id}>
-                              <span title={rawDocument.fileName}>{rawDocument.fileName}</span>
-                              <select
-                                className="extract-file-purpose"
-                                aria-label={`Purpose for ${rawDocument.fileName}`}
-                                value={rawCategories[id] || category}
-                                onChange={(event) => setRawCategories((prev) => ({ ...prev, [id]: event.target.value }))}
-                              >
-                                {CATEGORIES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                              </select>
-                            </label>
                           );
                         })}
                       </div>
@@ -2341,7 +2312,7 @@ export function ExtractPage() {
                 <b title={pastedFile.name}>{pastedFile.name}</b>
                 <span>{formatSize(pastedFile.size)} · {normalizedFileType(pastedFile.name)}</span>
                 <small>
-                  Client: <strong>{client.name}</strong> · {CATEGORIES.find(([val]) => val === category)?.[1] || category}
+                  Client: <strong>{client.name}</strong> · {CATEGORIES.find(([val]) => val === category)?.[1] || 'Select file purpose'}
                 </small>
               </div>
             </div>

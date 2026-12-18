@@ -36,7 +36,7 @@ test('document delete audit skips rows whose client is being cascaded', () => {
 });
 
 test('extraction failure status is scoped to the verified document client', () => {
-  assert.match(routeSource, /if \(extractionClaimed && ownedDocument && supabase\)/);
+  assert.match(routeSource, /if \(extractionClaimed && ownedDocument && supabase && !extractionCancelled\)/);
   assert.match(routeSource, /\.eq\('id', ownedDocument\.id\)\s*\.eq\('client_id', ownedDocument\.client_id\)/);
   assert.doesNotMatch(routeSource, /\.update\(\{ extraction_status: 'extraction_failed',[\s\S]{0,220}\.eq\('id', documentId\);/);
 });

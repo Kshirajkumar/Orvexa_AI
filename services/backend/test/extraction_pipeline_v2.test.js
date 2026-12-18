@@ -51,8 +51,10 @@ test('extraction digest migration preserves historical jobs and retry route scop
   const queue = fs.readFileSync(path.join(__dirname, '..', 'lib', 'extractionQueue.js'), 'utf8');
   assert.match(migration, /pg_get_constraintdef\(oid\) = 'UNIQUE \(firm_id, document_id, pipeline_version, stage, config_hash\)'/i);
   assert.match(migration, /CREATE UNIQUE INDEX IF NOT EXISTS extraction_jobs_document_digest_key/i);
-  assert.match(queue, /\.eq\('doc_sha256', payload\.doc_sha256\)/);
-  assert.doesNotMatch(queue, /\.update\(\{\s*doc_sha256:/);
+  assert.match(queue, /rpc\('enqueue_extraction_job'/);
+  const enqueueMigration = fs.readFileSync(path.join(__dirname, '..', 'db', 'extraction_atomic_enqueue.sql'), 'utf8');
+  assert.match(enqueueMigration, /doc_sha256 = p_doc_sha256/);
+  assert.doesNotMatch(enqueueMigration, /UPDATE public\.extraction_jobs[\s\S]{0,200}doc_sha256\s*=/i);
   assert.match(route, /router\.post\('\/jobs\/:jobId\/retry'/);
   assert.match(route, /\.eq\('firm_id', req\.user\.id\)[\s\S]*retry_dead_letter_extraction_job/);
 });

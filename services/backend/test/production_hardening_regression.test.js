@@ -59,6 +59,18 @@ test('operational hardening includes shutdown hooks, short ownership cache, and 
   assert.doesNotMatch(indexSource, /catch\s*\{\s*\}/);
   assert.match(ownershipSource, /OWNERSHIP_CACHE_TTL_MS = 5_000/);
   assert.match(dockerSource, /clamd --foreground=true/);
+  assert.match(dockerSource, /ORVEXA_REQUIRE_MALWARE_SCAN=true/);
+  assert.match(dockerSource, /ORVEXA_CLAMAV_BIN=\/usr\/bin\/clamscan/);
+});
+
+test('document JSON limit accepts the maximum 20 MiB file after base64 encoding', () => {
+  const indexSource = fs.readFileSync(path.join(__dirname, '../index.js'), 'utf8');
+  const desktopSource = fs.readFileSync(path.join(__dirname, '../../../apps/desktop/src/pages/Extract.tsx'), 'utf8');
+  assert.match(indexSource, /app\.use\('\/api\/v1\/documents', requireAuth, express\.json\(\{ limit: '30mb' \}\)\)/);
+  assert.match(desktopSource, /const MAX_FILE_BYTES = 20 \* 1024 \* 1024/);
+  const maxFileBytes = 20 * 1024 * 1024;
+  const maximumBase64Bytes = 4 * Math.ceil(maxFileBytes / 3);
+  assert.ok(maximumBase64Bytes + 1024 < 30 * 1024 * 1024);
 });
 
 test('sensitive database RPCs are executable only by the backend service role', () => {

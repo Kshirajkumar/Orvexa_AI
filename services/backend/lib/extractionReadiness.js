@@ -1,0 +1,65 @@
+const { spawnSync } = require('node:child_process');
+
+function probeClamAv(executable) {
+  if (typeof executable !== 'string' || !executable.trim()) return false;
+  try {
+    const result = spawnSync(executable, ['--no-summary', '--stdin'], {
+      input: Buffer.from('Orvexa extraction readiness probe'),
+      encoding: 'utf8',
+      timeout: 5000,
+      windowsHide: true,
+      stdio: ['pipe', 'ignore', 'ignore'],
+    });
+    return !result.error && result.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+async function checkExtractionReadiness({
+  supabase,
+  isConnected,
+  workerReady,
+  bucketName,
+  queueEnabled = false,
+  requireMalwareScan = false,
+  clamAvBin = '',
+  scanClamAv = probeClamAv,
+}) {
+  const result = {
+    worker: workerReady ? 'ready' : 'unavailable',
+    database: 'unavailable',
+    storage: 'unavailable',
+    queue: queueEnabled ? 'unavailable' : 'not_required',
+    malwareScanner: requireMalwareScan ? 'unavailable' : 'not_required',
+  };
+
+  if (isConnected && supabase) {
+    const [documents, versions, queue, storage] = await Promise.allSettled([
+      supabase.from('documents_metadata').select('id', { head: true }).limit(1),
+      supabase.from('extraction_versions').select('id', { head: true }).limit(1),
+      queueEnabled
+        ? supabase.from('extraction_jobs').select('id', { head: true }).limit(1)
+        : Promise.resolve({ error: null }),
+      bucketName ? supabase.storage.getBucket(bucketName) : Promise.resolve({ error: new Error('Storage bucket is not configured.') }),
+    ]);
+    result.database = documents.status === 'fulfilled' && !documents.value?.error
+      && versions.status === 'fulfilled' && !versions.value?.error
+      ? 'ready'
+      : 'unavailable';
+    result.storage = storage.status === 'fulfilled'
+      && !storage.value?.error
+      && storage.value?.data?.public === false
+      ? 'ready'
+      : 'unavailable';
+    if (queueEnabled) {
+      result.queue = queue.status === 'fulfilled' && !queue.value?.error ? 'ready' : 'unavailable';
+    }
+  }
+
+  if (requireMalwareScan && scanClamAv(clamAvBin)) result.malwareScanner = 'ready';
+  const ready = Object.values(result).every(status => status === 'ready' || status === 'not_required');
+  return { status: ready ? 'ready' : 'unavailable', dependencies: result };
+}
+
+module.exports = { checkExtractionReadiness, probeClamAv };

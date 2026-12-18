@@ -118,10 +118,12 @@ test('processDocumentExtraction executes end-to-end with MockProviderAdapter', a
   };
 
   const fakeDownload = async () => Buffer.from('mock pdf binary content');
+  let savedVersionArgs;
   const fakeSupabase = {
     rpc: async (name, params) => {
       assert.equal(name, 'save_extraction_version');
-      return { data: { version_number: 1, id: 'v-1' }, error: null };
+      savedVersionArgs = params;
+      return { data: { version_number: 1, id: 'v-1', document_id: '11111111-1111-4111-8111-111111111111' }, error: null };
     },
   };
 
@@ -133,6 +135,7 @@ test('processDocumentExtraction executes end-to-end with MockProviderAdapter', a
     downloadFn: fakeDownload,
     supabaseClient: fakeSupabase,
     extractionRunId: 'run-1',
+    queueAttempt: { jobId: 'job-7', attemptId: 4 },
   });
 
   assert.equal(result.extractedData.document_type, 'Invoice');
@@ -141,6 +144,8 @@ test('processDocumentExtraction executes end-to-end with MockProviderAdapter', a
   assert.equal(result.providerRequestId, 'mock-request-id-123');
   assert.equal(result.versionResult.version.version_number, 1);
   assert.equal(result.versionResult.envelope.extraction_run_id, 'run-1');
+  assert.equal(savedVersionArgs.p_job_id, 'job-7');
+  assert.equal(savedVersionArgs.p_attempt_id, 4);
 });
 
 test('processDocumentExtraction rejects unsupported categories with status 422', async () => {

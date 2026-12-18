@@ -1,7 +1,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::{Component, Path};
-use std::time::Duration;
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::Manager;
 use uuid::Uuid;
 
@@ -231,9 +231,254 @@ fn ensure_allowed_open_extension(file_name: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(any(windows, test))]
+fn resolve_webview_data_dir(base_local_data_dir: &Path, is_debug: bool) -> PathBuf {
+    if is_debug {
+        base_local_data_dir.join("dev-webview")
+    } else {
+        base_local_data_dir.to_path_buf()
+    }
+}
+
+#[cfg(any(windows, test))]
+fn is_recoverable_webview2_message(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("0x800700aa")
+        || lower.contains("requested resource is in use")
+        || lower.contains("failed to create webview")
+        || lower.contains("webview2 error")
+}
+
+#[cfg(windows)]
+fn is_recoverable_webview2_error(error: &tauri::Error) -> bool {
+    is_recoverable_webview2_message(&error.to_string())
+}
+
+#[cfg(any(windows, test))]
+fn cleanup_stale_broken_ebwebview_dirs(data_dir: &Path) {
+    let Ok(entries) = fs::read_dir(data_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        if name.starts_with("EBWebView.broken-") && path.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+}
+
+/// Quarantines a broken or incompatible `EBWebView` profile directory so
+/// WebView2 can reinitialize cleanly without touching `logs/` or other app data.
+#[cfg(any(windows, test))]
+fn quarantine_broken_ebwebview(data_dir: &Path) -> Option<PathBuf> {
+    cleanup_stale_broken_ebwebview_dirs(data_dir);
+    let ebwebview = data_dir.join("EBWebView");
+    if !ebwebview.exists() {
+        return None;
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let quarantined = data_dir.join(format!("EBWebView.broken-{stamp}"));
+    if fs::rename(&ebwebview, &quarantined).is_ok() {
+        return Some(quarantined);
+    }
+    if fs::remove_dir_all(&ebwebview).is_ok() {
+        return Some(ebwebview);
+    }
+    None
+}
+
+#[cfg(windows)]
+fn sweep_stale_recovery_webview_dirs(recovery_root: &Path, max_age: Duration) {
+    let Ok(entries) = fs::read_dir(recovery_root) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let should_remove = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .map(|age| age >= max_age)
+            .unwrap_or(true);
+        if should_remove {
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn build_main_window(
+    app: &tauri::AppHandle,
+    config: &tauri::utils::config::WindowConfig,
+    data_dir: Option<&Path>,
+) -> tauri::Result<tauri::WebviewWindow> {
+    let mut builder = tauri::WebviewWindowBuilder::from_config(app, config)?;
+    if let Some(dir) = data_dir {
+        fs::create_dir_all(dir)?;
+        builder = builder.data_directory(dir.to_path_buf());
+    }
+    builder.build()
+}
+
+#[cfg(any(windows, test))]
+fn is_dir_writable(dir: &Path) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(format!(".orvexa-write-probe-{}", Uuid::new_v4()));
+    match OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(file) => {
+            drop(file);
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(any(windows, test))]
+fn select_writable_webview_dir(candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates.iter().find(|dir| is_dir_writable(dir)).cloned()
+}
+
+#[cfg(windows)]
+fn resolve_primary_webview_dir(app: &tauri::AppHandle) -> PathBuf {
+    let mut candidates = Vec::new();
+    if let Ok(local_dir) = app.path().app_local_data_dir() {
+        candidates.push(resolve_webview_data_dir(&local_dir, cfg!(debug_assertions)));
+    }
+    if let Ok(cache_dir) = app.path().app_cache_dir() {
+        candidates.push(cache_dir.join(if cfg!(debug_assertions) {
+            "dev-webview"
+        } else {
+            "webview"
+        }));
+    }
+    candidates.push(std::env::temp_dir().join(if cfg!(debug_assertions) {
+        "orvexa-ai-dev-webview"
+    } else {
+        "orvexa-ai-webview"
+    }));
+    #[cfg(debug_assertions)]
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("dev-webview"),
+    );
+
+    select_writable_webview_dir(&candidates).unwrap_or_else(|| {
+        std::env::temp_dir().join(format!("orvexa-ai-webview-{}", Uuid::new_v4()))
+    })
+}
+
+#[cfg(windows)]
+fn resolve_recovery_root(app: &tauri::AppHandle) -> PathBuf {
+    let mut candidates = Vec::new();
+    if let Ok(cache_dir) = app.path().app_cache_dir() {
+        candidates.push(cache_dir.join("webview-recovery"));
+    }
+    candidates.push(std::env::temp_dir().join("orvexa-ai-webview-recovery"));
+    #[cfg(debug_assertions)]
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("webview-recovery"),
+    );
+    select_writable_webview_dir(&candidates)
+        .unwrap_or_else(|| std::env::temp_dir().join("orvexa-ai-webview-recovery"))
+}
+
+/// Creates the main window with automatic recovery for transient WebView2 busy
+/// locks (`HRESULT 0x800700AA`), unwritable data directories, and incompatible
+/// `EBWebView` profiles.
+fn create_main_window_resilient(app: &tauri::AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    let window_config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == "main")
+        .or_else(|| app.config().app.windows.first())
+        .cloned()
+        .expect("main window config is missing");
+
+    #[cfg(not(windows))]
+    {
+        tauri::WebviewWindowBuilder::from_config(app, &window_config)?.build()
+    }
+
+    #[cfg(windows)]
+    {
+        if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_some() {
+            return build_main_window(app, &window_config, None);
+        }
+
+        let primary_dir = resolve_primary_webview_dir(app);
+
+        match build_main_window(app, &window_config, Some(&primary_dir)) {
+            Ok(window) => return Ok(window),
+            Err(err) if is_recoverable_webview2_error(&err) => {
+                log::warn!(
+                    "WebView2 startup failed in {} ({err}); retrying after brief backoff.",
+                    primary_dir.display()
+                );
+            }
+            Err(err) => return Err(err),
+        }
+
+        std::thread::sleep(Duration::from_millis(250));
+        match build_main_window(app, &window_config, Some(&primary_dir)) {
+            Ok(window) => return Ok(window),
+            Err(err) if is_recoverable_webview2_error(&err) => {
+                log::warn!(
+                    "WebView2 retry failed in {} ({err}); quarantining EBWebView and retrying.",
+                    primary_dir.display()
+                );
+            }
+            Err(err) => return Err(err),
+        }
+
+        let _ = quarantine_broken_ebwebview(&primary_dir);
+        match build_main_window(app, &window_config, Some(&primary_dir)) {
+            Ok(window) => return Ok(window),
+            Err(err) if is_recoverable_webview2_error(&err) => {
+                log::warn!(
+                    "WebView2 still failed after quarantine ({err}); falling back to recovery data directory."
+                );
+            }
+            Err(err) => return Err(err),
+        }
+
+        let recovery_root = resolve_recovery_root(app);
+        if recovery_root.exists() {
+            sweep_stale_recovery_webview_dirs(&recovery_root, Duration::from_secs(60 * 60));
+        }
+        let recovery_dir = recovery_root.join(Uuid::new_v4().to_string());
+        build_main_window(app, &window_config, Some(&recovery_dir))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ensure_allowed_open_extension, safe_file_name, validate_openrouter_key};
+    use super::{
+        ensure_allowed_open_extension, is_recoverable_webview2_message,
+        quarantine_broken_ebwebview, resolve_webview_data_dir, safe_file_name,
+        select_writable_webview_dir, validate_openrouter_key,
+    };
+    use std::fs;
+    use std::path::Path;
+    use uuid::Uuid;
 
     #[test]
     fn unsafe_document_names_cannot_become_path_components() {
@@ -257,6 +502,58 @@ mod tests {
         assert!(ensure_allowed_open_extension("payload.exe").is_err());
         assert!(ensure_allowed_open_extension("script.cmd").is_err());
         assert!(ensure_allowed_open_extension("document").is_err());
+    }
+
+    #[test]
+    fn dev_and_release_webview_data_dirs_are_isolated() {
+        let base = Path::new("C:\\Users\\test\\AppData\\Local\\com.taxflow.ai");
+        assert_eq!(resolve_webview_data_dir(base, true), base.join("dev-webview"));
+        assert_eq!(resolve_webview_data_dir(base, false), base);
+    }
+
+    #[test]
+    fn detects_recoverable_webview2_busy_and_creation_errors() {
+        assert!(is_recoverable_webview2_message(
+            "runtime error: failed to create webview: WebView2 error: WindowsError(Error { code: HRESULT(0x800700AA), message: \"The requested resource is in use.\" })"
+        ));
+        assert!(is_recoverable_webview2_message("WebView2 error: busy"));
+        assert!(!is_recoverable_webview2_message("Access is denied. (0x80070005)"));
+    }
+
+    #[test]
+    fn quarantine_broken_ebwebview_moves_profile_and_preserves_siblings() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("test-wv2-unit-{}", Uuid::new_v4()));
+        let ebwebview = root.join("EBWebView");
+        let logs = root.join("logs");
+        fs::create_dir_all(&ebwebview).unwrap();
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(ebwebview.join("Last Version"), b"158.0.4370.61").unwrap();
+        fs::write(logs.join("orvexa-ai.log"), b"keep").unwrap();
+
+        let moved = quarantine_broken_ebwebview(&root);
+        assert!(moved.is_some());
+        assert!(!ebwebview.exists());
+        assert!(logs.join("orvexa-ai.log").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn select_writable_webview_dir_skips_unwritable_candidates() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("test-wv2-select-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let file_as_dir = root.join("not-a-dir");
+        fs::write(&file_as_dir, b"blocking-file").unwrap();
+        let good_dir = root.join("writable");
+
+        let chosen = select_writable_webview_dir(&[file_as_dir, good_dir.clone()]);
+        assert_eq!(chosen, Some(good_dir));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
 
@@ -323,6 +620,16 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            if cfg!(debug_assertions) {
+                if let Err(err) = app.handle().plugin(
+                    tauri_plugin_log::Builder::default()
+                        .level(log::LevelFilter::Info)
+                        .build(),
+                ) {
+                    eprintln!("[Orvexa] Could not initialize debug log plugin: {err}");
+                }
+            }
+
             {
                 use tauri::Manager;
                 if let Ok(cache_dir) = app.path().app_cache_dir() {
@@ -332,24 +639,27 @@ pub fn run() {
                     }
                 }
             }
+
+            let main_window = create_main_window_resilient(app.handle()).map_err(|err| {
+                eprintln!("[Orvexa] create_main_window_resilient failed: {err}");
+                err
+            })?;
+
             #[cfg(windows)]
-            app.get_webview_window("main")
-                .expect("main window is missing")
-                .set_icon(tauri::image::Image::from_app_icon_resource(128)?)?;
+            if let Err(err) = tauri::image::Image::from_app_icon_resource(128)
+                .and_then(|icon| main_window.set_icon(icon))
+            {
+                log::warn!("Could not set main window icon: {err}");
+            }
 
             #[cfg(any(windows, target_os = "linux"))]
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
-                app.deep_link().register_all()?;
+                if let Err(err) = app.deep_link().register_all() {
+                    log::warn!("Could not register deep-link schemes: {err}");
+                }
             }
 
-            if cfg!(debug_assertions) {
-                app.handle().plugin(
-                    tauri_plugin_log::Builder::default()
-                        .level(log::LevelFilter::Info)
-                        .build(),
-                )?;
-            }
             Ok(())
         })
         .run(tauri::generate_context!())

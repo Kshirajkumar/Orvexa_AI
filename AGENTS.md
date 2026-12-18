@@ -1,5 +1,9 @@
 # Repository Guidelines
 
+## Context & Memory System (MANDATORY — applies to all work in this repo)
+
+This workspace has a mandatory persistent-memory system at the workspace root: `../Main Working Space/Context & Memory/`. Read `../Main Working Space/Context & Memory/README.md` for the full protocol and follow the mandatory summary in the root `../AGENTS.md` section "Context & Memory System (MANDATORY)". In short, for every substantive task in this repo: (1) check `../Main Working Space/Context & Memory/Presently Working Task.md` first — resume any `IN PROGRESS` task from its recorded next step instead of restarting; (2) if empty, write the new task's deep record (original request, understanding, plan, exact next step) into it **before** starting work; (3) checkpoint progress, decisions, files touched, and blockers at every milestone with `Exact next step` always current; (4) on verified completion, save a short clean summary to the top of `../Main Working Space/Context & Memory/Past and History Tasks.md` **first**, then reset `Presently Working Task.md` to its empty template and re-read both files to verify. One active task at a time; park (don't delete) superseded work as a `Parked` history entry with resume context. Never store secrets in these files. Also skim `../Main Working Space/Context & Memory/Learnings, Mistakes & Never Repeat.md` at task start (skill: `learnings-never-repeat`) and follow the root AGENTS.md Senior-Dev Operating System for the full production-grade loop.
+
 ## Project Structure
 
 TaxFlow.AI is a small full-stack monorepo:
