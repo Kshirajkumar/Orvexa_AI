@@ -56,7 +56,11 @@ let isConnected = false;
 try {
   if (SUPABASE_URL && isUsableSupabaseKey(SUPABASE_SERVER_KEY) && !SUPABASE_URL.includes('YOUR_PROJECT_ID')) {
     supabase = createClient(SUPABASE_URL, SUPABASE_SERVER_KEY, {
-      auth: { persistSession: false }
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+      }
     });
     isConnected = true;
     logger.info('SUPABASE', 'cloud database client initialized', { project: SUPABASE_URL });
@@ -65,4 +69,37 @@ try {
   logger.error('SUPABASE', 'client initialization failed', { error: err });
 }
 
-module.exports = { supabase, isConnected, SUPABASE_SERVER_KEY };
+function isUsableAuthKey(value) {
+  const trimmed = String(value || '').trim();
+  return trimmed.length > 20 && !trimmed.startsWith('your_') && !trimmed.includes('placeholder');
+}
+
+/**
+ * Create a disposable, non-persisted Supabase Auth client for user-credential
+ * operations (login, token refresh, password verification).
+ *
+ * Never call signInWithPassword / refreshSession on the shared `supabase`
+ * singleton: supabase-js stores the resulting user JWT in memory and overrides
+ * the service_role Authorization header on all subsequent `.from()` / `.rpc()`
+ * calls, causing 42501 permission denied errors across the backend.
+ */
+function createEphemeralAuthClient({ preferPublishable = false } = {}) {
+  if (!SUPABASE_URL || SUPABASE_URL.includes('YOUR_PROJECT_ID')) return null;
+  const publishableKey = String(process.env.SUPABASE_PUBLISHABLE_KEY || '').trim();
+  const key = preferPublishable && isUsableAuthKey(publishableKey)
+    ? publishableKey
+    : isUsableSupabaseKey(SUPABASE_SERVER_KEY)
+      ? SUPABASE_SERVER_KEY
+      : (isUsableAuthKey(publishableKey) ? publishableKey : '');
+
+  if (!key) return null;
+  return createClient(SUPABASE_URL, key, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
+}
+
+module.exports = { supabase, isConnected, SUPABASE_SERVER_KEY, createEphemeralAuthClient };
