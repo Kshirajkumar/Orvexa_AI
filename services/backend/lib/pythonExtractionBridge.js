@@ -47,12 +47,15 @@ function buildIsolatedWorkerEnv(pdfPassword) {
   const safeEnv = {
     PYTHONUTF8: '1',
     PYTHONIOENCODING: 'utf-8',
+    PYTHONUNBUFFERED: '1',
     ORVEXA_WORKER_TOKEN: crypto.randomBytes(32).toString('hex'),
     ORVEXA_WORKER_ALLOWED_ROOT: WORKER_TEMP_ROOT,
   };
   for (const key of [
     'PATH', 'Path', 'SYSTEMROOT', 'SystemRoot', 'TEMP', 'TMP', 'HOME',
     'ORVEXA_CLAMAV_BIN', 'ORVEXA_REQUIRE_MALWARE_SCAN',
+    'PADDLE_PDX_CACHE_HOME', 'PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK',
+    'ORVEXA_WORKER_CONCURRENCY',
   ]) {
     if (process.env[key]) safeEnv[key] = process.env[key];
   }
