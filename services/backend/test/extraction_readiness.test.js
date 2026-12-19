@@ -44,6 +44,15 @@ test('extraction readiness fails closed for missing database schema, public buck
   });
   assert.equal(missingSchema.status, 'unavailable');
   assert.equal(missingSchema.dependencies.database, 'unavailable');
+  assert.deepEqual(missingSchema.schemaIssues, ['extraction_versions:42P01']);
+
+  const missingCancelColumn = await checkExtractionReadiness({
+    supabase: fakeSupabase({ tableErrors: { documents_metadata: { code: '42703' } } }),
+    isConnected: true, workerReady: true, bucketName: 'taxflow-intake',
+  });
+  assert.equal(missingCancelColumn.status, 'unavailable');
+  assert.equal(missingCancelColumn.dependencies.database, 'unavailable');
+  assert.deepEqual(missingCancelColumn.schemaIssues, ['documents_metadata:42703']);
 
   const publicBucket = await checkExtractionReadiness({
     supabase: fakeSupabase({ bucket: { public: true } }),

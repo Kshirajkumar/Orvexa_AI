@@ -333,9 +333,11 @@ test('Client portal access reports database setup failures instead of a transien
         select: () => ({
           eq: () => ({
             eq: () => ({
-              maybeSingle: async () => ({
-                data: { id: 'client-1', name: 'Acme', email: 'client@example.com', status: 'Active' },
-                error: null,
+              is: () => ({
+                maybeSingle: async () => ({
+                  data: { id: 'client-1', name: 'Acme', email: 'client@example.com', status: 'Active' },
+                  error: null,
+                }),
               }),
             }),
           }),
