@@ -18,7 +18,10 @@ import threading
 from typing import Any
 
 from .cli import _json_default, _worker_error, run_extraction
+from .logging_utils import get_logger
 from .reconciler_cli import run_reconciliation
+
+logger = get_logger("extraction_worker.server")
 
 MAX_CONCURRENCY = max(1, int(os.environ.get("ORVEXA_WORKER_CONCURRENCY", "2")))
 _SEMAPHORE = threading.Semaphore(MAX_CONCURRENCY)
@@ -139,6 +142,7 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
                         pdf_password=pdf_password,
                     )
                 except Exception as exc:
+                    logger.exception("Warm daemon extraction failed doc_id=%s doc_type=%s", doc_id, doc_type)
                     result = _worker_error(
                         exc,
                         doc_id=doc_id,
@@ -160,6 +164,7 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
                     result = run_reconciliation(input_path)
                     self._send_json(200, result)
                 except Exception:
+                    logger.exception("Warm daemon reconciliation failed")
                     self._send_json(500, {"error": "reconciliation_failed"})
             return
 

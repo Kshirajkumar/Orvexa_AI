@@ -53,7 +53,12 @@ def _worker_error(exc: Exception, *, doc_id: str, client_id: str, firm_id: str, 
         "fy": fy,
         "ay": ay,
         "pipeline_state": "FAILED_RETRYABLE" if code == "TEMPORARY_ENGINE_FAILURE" else "FAILED",
-        "error": {"code": code, "message": safe_messages[code], "retryable": code == "TEMPORARY_ENGINE_FAILURE"},
+        "error": {
+            "code": code,
+            "message": safe_messages[code],
+            "retryable": code == "TEMPORARY_ENGINE_FAILURE",
+            "exception_type": type(exc).__name__,
+        },
         "records": [],
     }
 

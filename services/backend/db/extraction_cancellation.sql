@@ -20,11 +20,13 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
 DECLARE
-  document_row public.documents_metadata%ROWTYPE;
+  v_extraction_status text;
+  v_pipeline_state text;
   client_owner uuid;
   active_job public.extraction_jobs%ROWTYPE;
 BEGIN
-  SELECT d, c.user_id INTO document_row, client_owner
+  SELECT d.extraction_status, d.pipeline_state, c.user_id
+  INTO v_extraction_status, v_pipeline_state, client_owner
   FROM public.documents_metadata AS d
   JOIN public.clients AS c ON c.id = d.client_id
   WHERE d.id = p_document_id
@@ -33,8 +35,8 @@ BEGIN
     RAISE EXCEPTION 'Document not found.' USING ERRCODE = 'P0002';
   END IF;
 
-  IF NOT COALESCE(document_row.extraction_status IN ('queued', 'processing'), false)
-    AND document_row.pipeline_state IS DISTINCT FROM 'EXTRACTING' THEN
+  IF NOT COALESCE(v_extraction_status IN ('queued', 'processing'), false)
+    AND v_pipeline_state IS DISTINCT FROM 'EXTRACTING' THEN
     RETURN jsonb_build_object('status', 'already_finished', 'cancelled', false);
   END IF;
 

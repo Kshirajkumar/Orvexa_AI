@@ -231,6 +231,10 @@ async function ensureWarmWorkerDaemon(pythonBin) {
     if (warmDaemonState === startingState) warmDaemonState = null;
     rejectReady(new Error('Warm extraction daemon timed out during startup.'));
   }, 60_000);
+  child.stderr.on('data', (chunk) => {
+    const text = chunk.toString('utf8').trim();
+    if (text) console.error(`[Extraction Worker Daemon] ${text.slice(0, 2000)}`);
+  });
   child.stdout.on('data', (chunk) => {
     if (ready) return;
     buffer += chunk.toString('utf8');
@@ -351,11 +355,12 @@ async function runPythonExtractionWorker({
     ];
 
     let stdout;
+    let stderr = '';
     let lastError = null;
     for (const candidate of getPythonCandidates(pythonBin)) {
       if (path.isAbsolute(candidate) && !fs.existsSync(candidate)) continue;
       try {
-        ({ stdout } = await execFileAsync(candidate, args, {
+        ({ stdout, stderr } = await execFileAsync(candidate, args, {
           cwd: WORKER_DIR,
           env: buildIsolatedWorkerEnv(pdfPassword),
           timeout: timeoutMs,
@@ -372,7 +377,11 @@ async function runPythonExtractionWorker({
     if (lastError && stdout === undefined) throw lastError;
 
     try {
-      return JSON.parse(stdout);
+      const parsed = JSON.parse(stdout);
+      if ((parsed?.pipeline_state === 'FAILED' || parsed?.pipeline_state === 'FAILED_RETRYABLE') && stderr && stderr.trim()) {
+        console.error(`[Extraction Worker CLI] doc=${docId} stderr=${stderr.trim().slice(0, 2000)}`);
+      }
+      return parsed;
     } catch (parseErr) {
       const err = new Error('Extraction worker returned invalid JSON.');
       err.status = 502;

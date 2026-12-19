@@ -77,8 +77,6 @@ function getClassificationMismatch(result, category) {
     gst_invoice: 'GST',
     broker_capital_gains: 'General',
     mutual_fund_cas: 'General',
-    salary_slip: 'Form16',
-    interest_certificate: 'BankStatement',
   }[detected];
   if (!detectedCategory || detectedCategory === category) return null;
   return { detected, detectedCategory, confidence };

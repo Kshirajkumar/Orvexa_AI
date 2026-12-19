@@ -37,7 +37,9 @@ async function startExtractionRun({ userId, document, provider, model, schemaVer
     status: 'processing',
   }]).select('id').single();
   if (error) {
-    console.warn('[Extraction] Could not create durable extraction run:', error.message);
+    console.error(
+      `[Extraction] Could not create durable extraction run (doc=${document.id}, provider=${provider}, code=${error.code || 'unknown'}): ${error.message}`,
+    );
     return null;
   }
   return data?.id || null;
@@ -58,7 +60,9 @@ async function finishExtractionRun(runId, { status, inputTokens = 0, outputToken
     finished_at: new Date().toISOString(),
   }).eq('id', runId);
   if (error) {
-    console.warn('[Extraction] Could not finish durable extraction run:', error.message);
+    console.error(
+      `[Extraction] Could not finish durable extraction run (run=${runId}, status=${status}, code=${error.code || 'unknown'}): ${error.message}`,
+    );
     return false;
   }
   return true;

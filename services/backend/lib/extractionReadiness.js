@@ -34,15 +34,22 @@ async function checkExtractionReadiness({
     malwareScanner: requireMalwareScan ? 'unavailable' : 'not_required',
   };
 
+  const schemaIssues = [];
   if (isConnected && supabase) {
     const [documents, versions, queue, storage] = await Promise.allSettled([
-      supabase.from('documents_metadata').select('id', { head: true }).limit(1),
+      supabase.from('documents_metadata').select('id, extraction_cancel_requested_at, extraction_error', { head: true }).limit(1),
       supabase.from('extraction_versions').select('id', { head: true }).limit(1),
       queueEnabled
         ? supabase.from('extraction_jobs').select('id', { head: true }).limit(1)
         : Promise.resolve({ error: null }),
       bucketName ? supabase.storage.getBucket(bucketName) : Promise.resolve({ error: new Error('Storage bucket is not configured.') }),
     ]);
+    if (documents.status === 'fulfilled' && documents.value?.error) {
+      schemaIssues.push(`documents_metadata:${documents.value.error.code || 'error'}`);
+    }
+    if (versions.status === 'fulfilled' && versions.value?.error) {
+      schemaIssues.push(`extraction_versions:${versions.value.error.code || 'error'}`);
+    }
     result.database = documents.status === 'fulfilled' && !documents.value?.error
       && versions.status === 'fulfilled' && !versions.value?.error
       ? 'ready'
@@ -53,13 +60,20 @@ async function checkExtractionReadiness({
       ? 'ready'
       : 'unavailable';
     if (queueEnabled) {
+      if (queue.status === 'fulfilled' && queue.value?.error) {
+        schemaIssues.push(`extraction_jobs:${queue.value.error.code || 'error'}`);
+      }
       result.queue = queue.status === 'fulfilled' && !queue.value?.error ? 'ready' : 'unavailable';
     }
   }
 
   if (requireMalwareScan && scanClamAv(clamAvBin)) result.malwareScanner = 'ready';
   const ready = Object.values(result).every(status => status === 'ready' || status === 'not_required');
-  return { status: ready ? 'ready' : 'unavailable', dependencies: result };
+  return {
+    status: ready ? 'ready' : 'unavailable',
+    dependencies: result,
+    ...(schemaIssues.length ? { schemaIssues } : {}),
+  };
 }
 
 module.exports = { checkExtractionReadiness, probeClamAv };

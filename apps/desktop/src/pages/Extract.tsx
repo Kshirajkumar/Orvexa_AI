@@ -100,7 +100,8 @@ const MIME_TO_EXTENSION: Record<string, string> = {
 
 function isRetryableExtractionError(error: unknown): boolean {
   if (!(error instanceof ExtractionRequestError)) return false;
-  if (error.code === 'WORKER_DEPENDENCY_MISSING') return false;
+  if (error.code === 'WORKER_DEPENDENCY_MISSING' || error.code === 'GEMINI_DOCUMENT_PROCESSING_NOT_APPROVED') return false;
+  if (typeof error.data?.retryable === 'boolean') return error.data.retryable;
   return [429, 502, 503, 504].includes(error.status);
 }
 
@@ -881,6 +882,7 @@ export function ExtractPage() {
           const pdfPassword = nextItem.pdfPasswordDraft;
           if (pdfPassword) updateQueueItem(nextItem.id, { pdfPasswordDraft: undefined });
           let result;
+          let lastAttemptErrorMessage: string | null = null;
           while (true) {
             try {
               result = await processDocumentExtraction(
@@ -892,6 +894,19 @@ export function ExtractPage() {
               );
               break;
             } catch (extractionError) {
+              if (extractionError instanceof ExtractionRequestError
+                && extractionError.code === 'EXTRACTION_IN_PROGRESS'
+                && lastAttemptErrorMessage) {
+                throw new ExtractionRequestError(
+                  `Previous attempt failed: ${lastAttemptErrorMessage} (Retry blocked because the server still holds an active lock.)`,
+                  extractionError.status,
+                  extractionError.code,
+                  extractionError.data,
+                );
+              }
+              if (extractionError instanceof Error && extractionError.message) {
+                lastAttemptErrorMessage = extractionError.message;
+              }
               if (cancelRequested.current || controller.signal.aborted
                 || !isRetryableExtractionError(extractionError)
                 || retryCount >= MAX_EXTRACTION_RETRIES) {
@@ -1014,15 +1029,21 @@ export function ExtractPage() {
           const retryMessage = retryCount >= MAX_EXTRACTION_RETRIES
             ? `Retry limit reached (${retryCount}/${MAX_EXTRACTION_RETRIES}). `
             : retryCount > 0
-              ? `Failed after ${retryCount} retries. `
+              ? `Failed after ${retryCount} ${retryCount === 1 ? 'retry' : 'retries'}. `
               : '';
           const statusMessage = retryMessage + (timeoutReached.current
             ? `Timeout: processing took longer than ${Math.round(EXTRACTION_TIMEOUT_MS / 1000)} seconds. The original file is safe in private storage; retry when ready.`
-            : /maintenance|temporarily unavailable|HTTP 503/i.test(detail)
-              ? `Service temporarily unavailable. ${currentDocId ? 'Your original file is safe in private storage. ' : ''}Please retry shortly.`
-              : currentDocId && nextItem.source === 'upload'
-                ? `Saved to cloud, but extraction did not finish: ${detail}`
-                : detail);
+            : error instanceof ExtractionRequestError && error.code === 'DUPLICATE_DOCUMENT'
+              ? `Already extracted for this client. ${detail}`
+              : error instanceof ExtractionRequestError && error.code === 'DOCUMENT_CATEGORY_MISMATCH'
+                ? `Document type mismatch: ${detail}`
+                : error instanceof ExtractionRequestError && error.code === 'EXTRACTION_IN_PROGRESS'
+                  ? `${detail} Wait briefly or cancel the active run before retrying.`
+                  : /maintenance|temporarily unavailable|HTTP 503/i.test(detail)
+                    ? `Service temporarily unavailable. ${currentDocId ? 'Your original file is safe in private storage. ' : ''}Please retry shortly.`
+                    : currentDocId && nextItem.source === 'upload'
+                      ? `Saved to cloud, but extraction did not finish: ${detail}`
+                      : detail);
 
           try {
             await persistSessionItem(nextItem, 'failed', currentDocId || undefined, statusMessage);

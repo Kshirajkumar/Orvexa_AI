@@ -1358,7 +1358,7 @@ async function processExtractionRequest(req, res) {
     const extractionCancelled = err.code === '57014';
     if (extractionClaimed && ownedDocument && supabase && !extractionCancelled) {
       try {
-        await supabase.from('documents_metadata')
+        const { error: statusError } = await supabase.from('documents_metadata')
           .update({
             extraction_status: 'extraction_failed',
             pipeline_state: 'FAILED_RETRYABLE',
@@ -1368,8 +1368,28 @@ async function processExtractionRequest(req, res) {
           .eq('id', ownedDocument.id)
           .eq('client_id', ownedDocument.client_id)
           .is('extraction_cancel_requested_at', null);
+        if (statusError) {
+          console.error(
+            `[Extraction] Failed to release lock with cancel guard for doc=${ownedDocument.id} (code=${statusError.code || 'unknown'}): ${statusError.message}`,
+          );
+          if (statusError.code === '42703') {
+            const { error: fallbackError } = await supabase.from('documents_metadata')
+              .update({
+                extraction_status: 'extraction_failed',
+                pipeline_state: 'FAILED_RETRYABLE',
+                extraction_error: typeof err.message === 'string' ? err.message.slice(0, 2000) : 'Extraction failed.',
+                updated_at: new Date().toISOString(),
+              })
+              .eq('id', ownedDocument.id)
+              .eq('client_id', ownedDocument.client_id)
+              .eq('extraction_status', 'processing');
+            if (fallbackError) {
+              console.error(`[Extraction] Fallback lock release failed for doc=${ownedDocument.id}:`, fallbackError.message);
+            }
+          }
+        }
       } catch (statusError) {
-        console.warn('[Extraction] Could not record failed extraction status:', statusError.message);
+        console.error('[Extraction] Exception while recording failed extraction status:', statusError.message);
       }
     }
     await finishExtractionRun(extractionRunId, {
@@ -1381,7 +1401,10 @@ async function processExtractionRequest(req, res) {
     console.error('[Extraction] Error:', err.message);
     res.status(extractionCancelled ? 409 : (Number.isInteger(err.status) ? err.status : 500)).json({
       success: false,
-      ...(extractionCancelled ? { code: 'EXTRACTION_CANCELLED' } : (typeof err.code === 'string' ? { code: err.code } : {})),
+      ...(extractionCancelled
+        ? { code: 'EXTRACTION_CANCELLED', retryable: false }
+        : (typeof err.code === 'string' ? { code: err.code } : {})),
+      ...(typeof err.retryable === 'boolean' ? { retryable: err.retryable } : {}),
       message: err.message,
     });
   }
