@@ -28,6 +28,12 @@ const {
 const { validatePurposeHeaders } = require('../lib/filingWorkflow');
 const { getLinkedPortalClientId } = require('../lib/portalAccountLink');
 const { matchesFileSignature } = require('../lib/fileValidation');
+const {
+  getPortalAccessVersion,
+  getCachedPortalAccess,
+  storeCachedPortalAccess,
+  invalidateClientPortalAccessCache,
+} = require('../lib/clientPortalAccessCache');
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const PORTAL_INVITE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{40,64}$/;
@@ -266,6 +272,8 @@ async function claimPortalInvite(user, token) {
   if (!claimed?.client_id || normalizePortalEmail(claimed.invited_email) !== normalizePortalEmail(user.email)) {
     return { error: 'This invitation could not be connected to the client account.' };
   }
+  // Client just created/claimed their portal account on the website — invalidate cached status immediately.
+  invalidateClientPortalAccessCache(claimed.client_id);
   return { data: claimed };
 }
 
@@ -306,6 +314,7 @@ async function requireStaffClient(req, res) {
     .select('id, name, email, status, telegram_chat_id')
     .eq('id', req.params.clientId)
     .eq('user_id', req.user.id)
+    .is('deletion_requested_at', null)
     .maybeSingle();
   if (error) throw error;
   if (!data) {
@@ -315,13 +324,34 @@ async function requireStaffClient(req, res) {
   return data;
 }
 
+function etagMatchesHeader(ifNoneMatchHeader, version) {
+  if (!ifNoneMatchHeader || !version) return false;
+  const normalizedTarget = `"${version}"`;
+  return String(ifNoneMatchHeader)
+    .split(',')
+    .map(token => token.trim().replace(/^W\//i, ''))
+    .some(token => token === normalizedTarget || token === version || token === '*');
+}
+
 router.get('/clients/:clientId/access', requireAuth, async (req, res) => {
   try {
     const client = await requireStaffClient(req, res);
     if (!client) return;
+    const forceFresh = req.query?.fresh === '1' || req.query?.fresh === 'true';
+    const ifNoneMatch = req.headers['if-none-match'];
+    const cached = !forceFresh ? getCachedPortalAccess(client.id) : null;
+    if (cached && cached.data.telegramLinked === Boolean(client.telegram_chat_id) && cached.data.email === (client.email || null)) {
+      res.set('ETag', `"${cached.version}"`);
+      res.set('Cache-Control', 'private, no-cache');
+      if (etagMatchesHeader(ifNoneMatch, cached.version)) {
+        return res.status(304).end();
+      }
+      return res.json({ success: true, data: cached.data });
+    }
+    const readVersion = getPortalAccessVersion(client.id);
     const { data, error } = await supabase
       .from('client_portal_access')
-      .select('active, access_status, user_id, invited_email, created_at')
+      .select('active, access_status, user_id, invited_email, created_at, updated_at')
       .eq('client_id', client.id)
       .maybeSingle();
     if (error) throw error;
@@ -372,28 +402,39 @@ router.get('/clients/:clientId/access', requireAuth, async (req, res) => {
         accessWarning = accessWarning || 'Client portal URL is not configured on the backend. Set CLIENT_PORTAL_URL and retry.';
       }
     }
+    const payload = {
+      enabled: Boolean(
+        data?.active
+        && String(data.invited_email || '').toLowerCase() === String(client.email || '').trim().toLowerCase()
+      ),
+      linked: Boolean(data?.active && data.user_id),
+      status: data?.active && data.user_id
+        ? 'account_created'
+        : data?.access_status === 'paused'
+          ? 'paused'
+          : data?.access_status === 'revoked'
+            ? 'revoked'
+            : invitation?.status === 'pending' ? 'invitation_pending' : invitationStatus,
+      email: client.email || null,
+      createdAt: data?.created_at || null,
+      updatedAt: data?.updated_at || null,
+      invitation,
+      portalLink,
+      ...(accessWarning ? { warning: accessWarning } : {}),
+      telegramLinked: Boolean(client.telegram_chat_id)
+    };
+    const stored = accessWarning ? null : storeCachedPortalAccess(client.id, payload, readVersion);
+    const responseData = stored ? stored.data : { ...payload, version: undefined };
+    if (stored) {
+      res.set('ETag', `"${stored.version}"`);
+      res.set('Cache-Control', 'private, no-cache');
+      if (!forceFresh && etagMatchesHeader(ifNoneMatch, stored.version)) {
+        return res.status(304).end();
+      }
+    }
     return res.json({
       success: true,
-      data: {
-        enabled: Boolean(
-          data?.active
-          && String(data.invited_email || '').toLowerCase() === String(client.email || '').trim().toLowerCase()
-        ),
-        linked: Boolean(data?.active && data.user_id),
-        status: data?.active && data.user_id
-          ? 'account_created'
-          : data?.access_status === 'paused'
-            ? 'paused'
-            : data?.access_status === 'revoked'
-              ? 'revoked'
-              : invitation?.status === 'pending' ? 'invitation_pending' : invitationStatus,
-        email: client.email || null,
-        createdAt: data?.created_at || null,
-        invitation,
-        portalLink,
-        ...(accessWarning ? { warning: accessWarning } : {}),
-        telegramLinked: Boolean(client.telegram_chat_id)
-      }
+      data: responseData
     });
   } catch (error) {
     console.error('[Client Portal] Could not load client access:', error.message);
@@ -415,6 +456,7 @@ router.post('/clients/:clientId/send-access-link', requireAuth, async (req, res)
       return res.status(422).json({ success: false, message: 'Link delivery requires a linked Telegram chat for this client.' });
     }
     const result = await telegramRouter.sendClientPortalAccessMessage(client, req.user.id, req.body?.requestId);
+    invalidateClientPortalAccessCache(client.id);
     return res.json({ success: true, data: result });
   } catch (error) {
     console.error('[Client Portal] Telegram portal-link delivery failed:', error.message);
@@ -624,6 +666,7 @@ router.post('/clients/:clientId/invite', requireAuth, async (req, res) => {
       createdBy: req.user.id,
       storeEncryptedToken: true,
     });
+    invalidateClientPortalAccessCache(client.id);
     return res.status(invitation.reused ? 200 : 201).json({
       success: true,
       data: {
@@ -687,6 +730,7 @@ router.patch('/clients/:clientId/access', requireAuth, async (req, res) => {
       .maybeSingle();
     if (error) throw error;
     if (!data) return res.status(404).json({ success: false, message: 'This client does not have an enrolled portal account to update.' });
+    invalidateClientPortalAccessCache(client.id);
     return res.json({ success: true, data: { active: data.active, status: data.access_status } });
   } catch (error) {
     console.error('[Client Portal] Access pause/resume failed:', error.message);
@@ -718,6 +762,7 @@ router.delete('/clients/:clientId/access', requireAuth, async (req, res) => {
       .maybeSingle();
     if (error) throw error;
     if (!data) return res.status(409).json({ success: false, message: 'Portal access changed before it could be revoked. Refresh and try again.' });
+    invalidateClientPortalAccessCache(client.id);
 
     const { error: deleteError } = await supabase.auth.admin.deleteUser(existing.user_id);
     if (deleteError) {

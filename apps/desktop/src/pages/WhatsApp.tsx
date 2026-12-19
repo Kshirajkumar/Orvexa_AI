@@ -1,6 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import { Icon } from '../components/Icon';
 import {
+  getCachedClientPortalAccess,
+  invalidateClientPortalAccessCache,
+  loadClientPortalAccess,
+  refreshClientPortalAccessAfterMutation,
+  subscribeClientPortalAccess,
+} from '../lib/clientPortalCache';
+import {
   createTelegramLink,
   fetchTelegramMessages,
   fetchTelegramStatus,
@@ -14,7 +21,6 @@ import {
   createTemplate,
   updateTemplate,
   deleteTemplate,
-  fetchClientPortalAccess,
   inviteClientToPortal,
   updateClientPortalAccess,
   revokeClientPortalAccess,
@@ -215,30 +221,51 @@ export function WhatsAppPage() {
   }, [channel, c?.id]);
 
   useEffect(() => {
-    if (!c?.id) {
+    const userId = s.currentUser?.id;
+    const clientId = c?.id;
+    if (!clientId || !userId) {
       setPortalAccess(null);
       setPortalAccessClientId('');
       setPortalAccessLoading(false);
       return undefined;
     }
     let active = true;
-    setPortalAccessLoading(true);
-    fetchClientPortalAccess(c.id)
-      .then((access) => {
+    const cached = getCachedClientPortalAccess(userId, clientId);
+    if (cached) {
+      setPortalAccess(cached.data);
+      setPortalAccessClientId(clientId);
+      setPortalAccessLoading(false);
+    } else {
+      setPortalAccessLoading(true);
+    }
+    const unsubscribe = subscribeClientPortalAccess(userId, clientId, (entry) => {
+      if (!active) return;
+      if (entry) {
+        setPortalAccess(entry.data);
+        setPortalAccessClientId(clientId);
+      }
+    });
+    loadClientPortalAccess(userId, clientId, { conditionalRevalidate: true })
+      .then((result) => {
         if (!active) return;
-        setPortalAccess(access);
-        setPortalAccessClientId(c.id);
+        setPortalAccess(result.data);
+        setPortalAccessClientId(clientId);
       })
       .catch(() => {
         if (!active) return;
-        setPortalAccess(null);
-        setPortalAccessClientId(c.id);
+        if (!getCachedClientPortalAccess(userId, clientId)) {
+          setPortalAccess(null);
+          setPortalAccessClientId(clientId);
+        }
       })
       .finally(() => {
         if (active) setPortalAccessLoading(false);
       });
-    return () => { active = false; };
-  }, [c?.id]);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [c?.id, s.currentUser?.id]);
 
   useLayoutEffect(() => {
     if (!composerExpanded) return;
@@ -544,12 +571,8 @@ export function WhatsAppPage() {
       const activePortalAccess = portalAccessClientId === targetClientId ? portalAccess : null;
       const message = await fillPortalTemplate(template, c, activePortalAccess);
       setInput(message);
-      if (!activePortalAccess?.portalLink && (templateUsesPortalLink(template) || template.template_key === 'portal_invite')) {
-        void fetchClientPortalAccess(targetClientId)
-          .then((access) => {
-            setPortalAccess(access);
-            setPortalAccessClientId(targetClientId);
-          })
+      if (!activePortalAccess?.portalLink && s.currentUser?.id && (templateUsesPortalLink(template) || template.template_key === 'portal_invite')) {
+        void refreshClientPortalAccessAfterMutation(s.currentUser.id, targetClientId)
           .catch(() => undefined);
       }
       if (openChats) {
@@ -776,6 +799,14 @@ export function WhatsAppPage() {
         portalLink: action === 'resume' ? (prev?.portalLink || 'https://getorvexa.in/portal') : null,
         telegramLinked: prev?.telegramLinked ?? isTelegramLinkedForCurrentClient,
       }));
+      if (s.currentUser?.id) {
+        try {
+          const fresh = await refreshClientPortalAccessAfterMutation(s.currentUser.id, c.id);
+          setPortalAccess(fresh);
+        } catch {
+          invalidateClientPortalAccessCache(s.currentUser.id, c.id);
+        }
+      }
       setPortalActionMessage(
         action === 'pause'
           ? 'Portal access paused. Account and documents are preserved; sign-in is blocked until resumed.'
@@ -805,6 +836,14 @@ export function WhatsAppPage() {
         portalLink: null,
         telegramLinked: prev?.telegramLinked ?? isTelegramLinkedForCurrentClient,
       }));
+      if (s.currentUser?.id) {
+        try {
+          const fresh = await refreshClientPortalAccessAfterMutation(s.currentUser.id, c.id);
+          setPortalAccess(fresh);
+        } catch {
+          invalidateClientPortalAccessCache(s.currentUser.id, c.id);
+        }
+      }
       setPortalActionMessage('Portal access was permanently revoked and the portal account was deleted.');
     } catch (error) {
       setPortalActionError(error instanceof Error ? error.message : 'Could not revoke portal access.');
@@ -821,7 +860,7 @@ export function WhatsAppPage() {
     try {
       const result = await inviteClientToPortal(c.id);
       setPortalAccess((prev) => ({
-        enabled: true,
+        enabled: result.status === 'account_created',
         email: result.email || prev?.email || null,
         createdAt: prev?.createdAt ?? null,
         linked: result.status === 'account_created',
@@ -829,6 +868,14 @@ export function WhatsAppPage() {
         portalLink: result.link,
         telegramLinked: prev?.telegramLinked ?? isTelegramLinkedForCurrentClient,
       }));
+      if (s.currentUser?.id) {
+        try {
+          const fresh = await refreshClientPortalAccessAfterMutation(s.currentUser.id, c.id);
+          setPortalAccess(fresh);
+        } catch {
+          invalidateClientPortalAccessCache(s.currentUser.id, c.id);
+        }
+      }
       setPortalActionMessage(
         result.status === 'account_created'
           ? 'Client portal account is already active.'

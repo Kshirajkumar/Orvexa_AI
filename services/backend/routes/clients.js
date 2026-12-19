@@ -10,6 +10,7 @@ const { createClientPortalInvite, getOrCreateClientPortalInvite, getClientPortal
 const telegramRouter = require('./telegram');
 const { getStorageBucket, isOwnedDocumentObject } = require('../lib/documentStorage');
 const { invalidateOwnedClientIds } = require('../lib/ownership');
+const { invalidateClientPortalAccessCache } = require('../lib/clientPortalAccessCache');
 const { isClientAccount } = require('../lib/accountRoles');
 const { isoDateTimeOffset } = require('../lib/dateDefaults');
 
@@ -357,6 +358,7 @@ router.patch('/:id', async (req, res) => {
       const updatedEmail = String(data.email || '').trim().toLowerCase();
       const portalAccessReset = emailChanged && previousEmail !== updatedEmail;
       if (portalAccessReset) {
+        invalidateClientPortalAccessCache(data.id);
         const warnings = [];
         try {
           await revokeClientPortalInvites(data.id);
@@ -457,6 +459,7 @@ router.patch('/:id', async (req, res) => {
           portalInviteDeliveryStatus = 'access_reset_failed';
         }
         portalAccessWarning = warnings.join(' ');
+        invalidateClientPortalAccessCache(data.id);
       }
       invalidateClientsCache(req.user.id);
       return res.json({ success: true, source: 'supabase', data: { ...data, country_name: data.supported_countries?.country_name, currency_code: data.supported_countries?.currency_code, portalAccessReset, portalAccessWarning, portalInviteLink, portalInviteDeliveryStatus } });
@@ -505,6 +508,7 @@ router.delete('/:id', async (req, res) => {
       });
       if (requestError) throw requestError;
       invalidateClientsCache(req.user.id);
+      invalidateClientPortalAccessCache(clientId);
       return res.status(202).json({
         success: true,
         source: 'supabase',

@@ -12,6 +12,7 @@ const {
 } = require('../lib/clientPortalInvites');
 const { requireAuth } = require('../middleware/requireAuth');
 const { assertOwnedClient } = require('../lib/ownership');
+const { invalidateClientPortalAccessCache } = require('../lib/clientPortalAccessCache');
 const { isClientAccount } = require('../lib/accountRoles');
 
 const botToken = () => process.env.TELEGRAM_BOT_TOKEN || '';
@@ -302,6 +303,7 @@ async function getOrCreateTelegramPortalInvite(client, { createdBy, preferredTok
     token,
     storeEncryptedToken: true,
   });
+  invalidateClientPortalAccessCache(client.id);
   return token;
 }
 
@@ -1154,6 +1156,7 @@ router.post('/webhook', express.json({ limit: '2mb' }), async (req, res) => {
         if (restoreError) console.error('[Telegram] failed to restore consumed link token:', restoreError.message);
         throw linkError;
       }
+      invalidateClientPortalAccessCache(client.id);
       await sendTelegramWelcome(client, message.chat.id, token, link.created_by);
       return res.status(200).json({ ok: true });
     }

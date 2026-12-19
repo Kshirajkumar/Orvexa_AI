@@ -3,7 +3,14 @@ import { Icon } from '../components/Icon';
 import { useAppState, useDispatch } from '../state/store';
 import { allTasks, missing } from '../lib/domain';
 import { money, sum } from '../lib/format';
-import { BACKEND_CONNECTING_MESSAGE, createClient, deleteClient, fetchClientPortalAccess, fetchStorageCleanupJob, fetchStorageCleanupJobs, inviteClientToPortal, retryStorageCleanupJob, revokeClientPortalAccess, sendClientPortalLinkToTelegram, updateClient, updateClientPortalAccess, type StorageCleanupJob } from '../lib/api';
+import { BACKEND_CONNECTING_MESSAGE, createClient, deleteClient, fetchStorageCleanupJob, fetchStorageCleanupJobs, inviteClientToPortal, retryStorageCleanupJob, revokeClientPortalAccess, sendClientPortalLinkToTelegram, updateClient, updateClientPortalAccess, type ClientPortalAccess, type StorageCleanupJob } from '../lib/api';
+import {
+  getCachedClientPortalAccess,
+  invalidateClientPortalAccessCache,
+  loadClientPortalAccess,
+  refreshClientPortalAccessAfterMutation,
+  subscribeClientPortalAccess,
+} from '../lib/clientPortalCache';
 import { ClientFormCard, type ClientFormValues } from '../components/ClientFormCard';
 import { emitToast } from '../lib/toast';
 import { FilingTypePicker } from '../components/FilingTypePicker';
@@ -74,28 +81,58 @@ export function ClientsPage() {
     const timer = window.setTimeout(() => { void loadCleanupJobs(); }, 15000);
     return () => window.clearTimeout(timer);
   }, [cleanupConnectionUnavailable, loadCleanupJobs]);
+  const applyPortalAccessState = React.useCallback((access: ClientPortalAccess) => {
+    setPortalAccessEnabled(access.linked);
+    setPortalStatus(access.status);
+    setPortalTelegramLinked(access.telegramLinked);
+    setPortalInviteLink(access.portalLink || '');
+    if (access.warning) setPortalMessage(access.warning);
+  }, []);
+
   React.useEffect(() => {
     let disposed = false;
-    if (!selectedClient) return undefined;
-    setPortalAccessLoading(true);
-    setPortalStatus('pending');
-    setPortalAccessEnabled(false);
-    setPortalTelegramLinked(false);
-    setPortalMessage('');
+    const userId = s.currentUser?.id;
+    const clientId = selectedClient?.id;
+    if (!clientId || !userId) return undefined;
+
+    const cached = getCachedClientPortalAccess(userId, clientId);
+    const forceRefresh = portalAccessRetry > 0;
+    if (cached) {
+      applyPortalAccessState(cached.data);
+      setPortalAccessLoading(false);
+    } else {
+      setPortalAccessLoading(true);
+      setPortalStatus('pending');
+      setPortalAccessEnabled(false);
+      setPortalTelegramLinked(false);
+      setPortalInviteLink('');
+    }
+    setPortalMessage(cached?.data.warning || '');
     setPortalError('');
-    setPortalInviteLink('');
-    fetchClientPortalAccess(selectedClient.id)
-      .then(access => {
-        if (!disposed) {
-          setPortalAccessEnabled(access.linked);
-          setPortalStatus(access.status);
-          setPortalTelegramLinked(access.telegramLinked);
-          if (access.warning) setPortalMessage(access.warning);
-          if (access.portalLink) setPortalInviteLink(access.portalLink);
+
+    const unsubscribe = subscribeClientPortalAccess(userId, clientId, (entry) => {
+      if (disposed || !entry) return;
+      applyPortalAccessState(entry.data);
+    });
+
+    loadClientPortalAccess(userId, clientId, {
+      forceRefresh,
+      conditionalRevalidate: true,
+    })
+      .then(result => {
+        if (disposed) return;
+        applyPortalAccessState(result.data);
+        if (result.source === 'stale-fallback' && result.warning) {
+          setPortalError(`Showing cached portal status. ${result.warning}`);
         }
       })
       .catch(err => {
-        if (!disposed) {
+        if (disposed) return;
+        const fallback = getCachedClientPortalAccess(userId, clientId);
+        if (fallback) {
+          applyPortalAccessState(fallback.data);
+          setPortalError(`Showing cached portal status. ${err instanceof Error ? err.message : 'Could not refresh portal access.'}`);
+        } else {
           setPortalStatus('unavailable');
           setPortalError(err instanceof Error ? err.message : 'Could not load portal access.');
         }
@@ -103,29 +140,74 @@ export function ClientsPage() {
       .finally(() => {
         if (!disposed) setPortalAccessLoading(false);
       });
-    return () => { disposed = true; };
-  }, [selectedClient?.id, portalAccessRetry]);
+    return () => {
+      disposed = true;
+      unsubscribe();
+    };
+  }, [selectedClient?.id, s.currentUser?.id, portalAccessRetry, applyPortalAccessState]);
+
+  React.useEffect(() => {
+    const userId = s.currentUser?.id;
+    const clientId = selectedClient?.id;
+    if (!userId || !clientId) return undefined;
+    if (portalStatus !== 'invitation_pending' && portalStatus !== 'pending') return undefined;
+
+    let disposed = false;
+    const revalidateOnReturn = () => {
+      if (document.visibilityState === 'hidden') return;
+      void loadClientPortalAccess(userId, clientId, { conditionalRevalidate: true })
+        .then(result => {
+          if (!disposed && (result.source === 'revalidated' || result.source === 'network')) {
+            applyPortalAccessState(result.data);
+          }
+        })
+        .catch(() => {
+          // Keep current cached state silently during passive focus checks.
+        });
+    };
+    window.addEventListener('focus', revalidateOnReturn);
+    document.addEventListener('visibilitychange', revalidateOnReturn);
+    return () => {
+      disposed = true;
+      window.removeEventListener('focus', revalidateOnReturn);
+      document.removeEventListener('visibilitychange', revalidateOnReturn);
+    };
+  }, [selectedClient?.id, s.currentUser?.id, portalStatus, applyPortalAccessState]);
+
   function openClientDetails(client: (typeof s.clients)[number]) {
-    setPortalAccessLoading(true);
-    setPortalStatus('pending');
-    setPortalAccessEnabled(false);
-    setPortalTelegramLinked(false);
+    setPortalAccessRetry(0);
     setPortalMessage('');
     setPortalError('');
-    setPortalInviteLink('');
+    const cached = getCachedClientPortalAccess(s.currentUser?.id, client.id);
+    if (cached) {
+      applyPortalAccessState(cached.data);
+      setPortalAccessLoading(false);
+    } else {
+      setPortalAccessLoading(true);
+      setPortalStatus('pending');
+      setPortalAccessEnabled(false);
+      setPortalTelegramLinked(false);
+      setPortalInviteLink('');
+    }
     setSelectedClient(client);
   }
 
   async function inviteSelectedClientToPortal() {
-    if (!selectedClient || portalActionLoading) return;
+    const userId = s.currentUser?.id;
+    if (!selectedClient || !userId || portalActionLoading) return;
     setPortalActionLoading(true);
     setPortalMessage('');
     setPortalError('');
-    setPortalInviteLink('');
     try {
       const result = await inviteClientToPortal(selectedClient.id);
       setPortalInviteLink(result.link);
       setPortalStatus(result.status === 'account_created' ? 'account_created' : 'invitation_pending');
+      try {
+        const fresh = await refreshClientPortalAccessAfterMutation(userId, selectedClient.id);
+        applyPortalAccessState(fresh);
+      } catch {
+        invalidateClientPortalAccessCache(userId, selectedClient.id);
+      }
       setPortalMessage(result.status === 'account_created'
         ? `This client already has a portal account. Use the normal portal link to sign in.`
         : `A private invitation for ${result.email} is ready. The same link will be reused until the client creates their account.`);
@@ -134,7 +216,6 @@ export function ClientsPage() {
     } finally {
       setPortalActionLoading(false);
     }
-
   }
 
   async function copyPortalInviteLink() {
@@ -148,13 +229,21 @@ export function ClientsPage() {
   }
 
   async function sendPortalLinkToTelegram() {
-    if (!selectedClient || portalTelegramLoading) return;
+    const userId = s.currentUser?.id;
+    if (!selectedClient || !userId || portalTelegramLoading) return;
     setPortalTelegramLoading(true);
     setPortalMessage('');
     setPortalError('');
     try {
       const result = await sendClientPortalLinkToTelegram(selectedClient.id);
       setPortalInviteLink(result.link);
+      setPortalStatus(result.accountCreated ? 'account_created' : 'invitation_pending');
+      try {
+        const fresh = await refreshClientPortalAccessAfterMutation(userId, selectedClient.id);
+        applyPortalAccessState(fresh);
+      } catch {
+        invalidateClientPortalAccessCache(userId, selectedClient.id);
+      }
       setPortalMessage(result.accountCreated
         ? 'The normal client portal sign-in link was sent to the client’s linked Telegram chat.'
         : 'The one-time portal account-creation link was sent to the client’s linked Telegram chat.');
@@ -166,7 +255,8 @@ export function ClientsPage() {
   }
 
   async function revokeSelectedClientPortalAccess() {
-    if (!selectedClient || portalActionLoading) return;
+    const userId = s.currentUser?.id;
+    if (!selectedClient || !userId || portalActionLoading) return;
     if (!window.confirm(`Revoke client portal access for ${selectedClient.name}?`)) return;
     setPortalActionLoading(true);
     setPortalMessage('');
@@ -176,6 +266,12 @@ export function ClientsPage() {
       await revokeClientPortalAccess(selectedClient.id);
       setPortalAccessEnabled(false);
       setPortalStatus('revoked');
+      try {
+        const fresh = await refreshClientPortalAccessAfterMutation(userId, selectedClient.id);
+        applyPortalAccessState(fresh);
+      } catch {
+        invalidateClientPortalAccessCache(userId, selectedClient.id);
+      }
       setPortalMessage('Portal access was revoked and the old client portal account was deleted. Create a new secure account link when you are ready to invite this client again.');
     } catch (err) {
       setPortalError(err instanceof Error ? err.message : 'Could not revoke portal access.');
@@ -185,7 +281,8 @@ export function ClientsPage() {
   }
 
   async function pauseOrResumeSelectedClientPortalAccess(action: 'pause' | 'resume') {
-    if (!selectedClient || portalActionLoading) return;
+    const userId = s.currentUser?.id;
+    if (!selectedClient || !userId || portalActionLoading) return;
     const verb = action === 'pause' ? 'Pause' : 'Resume';
     if (!window.confirm(`${verb} client portal access for ${selectedClient.name}?`)) return;
     setPortalActionLoading(true);
@@ -195,7 +292,13 @@ export function ClientsPage() {
       const result = await updateClientPortalAccess(selectedClient.id, action);
       setPortalAccessEnabled(action === 'resume');
       setPortalStatus(action === 'resume' ? 'account_created' : 'paused');
-      setPortalInviteLink(action === 'resume' ? 'https://getorvexa.in/portal' : '');
+      if (action === 'pause') setPortalInviteLink('');
+      try {
+        const fresh = await refreshClientPortalAccessAfterMutation(userId, selectedClient.id);
+        applyPortalAccessState(fresh);
+      } catch {
+        invalidateClientPortalAccessCache(userId, selectedClient.id);
+      }
       setPortalMessage(action === 'pause'
         ? 'Portal access is paused. The client account and documents are preserved; sign-in and uploads are blocked until you resume access.'
         : `Portal access is active again (${result.status}). The client can sign in using the normal portal link.`);
@@ -323,7 +426,15 @@ export function ClientsPage() {
       setSelectedClient(updated);
       if (saved.portalAccessReset) {
         setPortalAccessEnabled(false);
+        setPortalStatus(saved.portalInviteLink ? 'invitation_pending' : 'not_started');
         setPortalInviteLink(saved.portalInviteLink || '');
+        if (s.currentUser?.id) {
+          invalidateClientPortalAccessCache(s.currentUser.id, updated.id);
+          void loadClientPortalAccess(s.currentUser.id, updated.id, { forceRefresh: true })
+            .catch(() => {
+              // Keep optimistic reset state; cache remains dirty for next load.
+            });
+        }
         if (saved.portalInviteDeliveryStatus === 'sent') {
           setPortalMessage(`Portal email changed from ${selectedClient.contact || 'not set'} to ${saved.email}. The previous portal login was disconnected, existing documents were kept, and a fresh invitation was sent to the client's linked Telegram chat. The client must create a new account using ${saved.email}.`);
         } else if (saved.portalInviteLink) {
@@ -426,6 +537,7 @@ export function ClientsPage() {
                   {portalStatus === 'account_created' ? 'Portal account created' : portalStatus === 'paused' ? 'Portal temporarily paused' : portalStatus === 'revoked' ? 'Portal revoked · new account required' : portalStatus === 'invitation_pending' ? 'Invitation pending' : portalStatus === 'invitation_expired' ? 'Invitation expired' : portalStatus === 'unavailable' ? 'Portal status unavailable' : 'Invitation required'}
                 </span>
                 <span className="sp" />
+                <button className="btn sm gh" disabled={portalActionLoading || portalAccessLoading} onClick={() => { setPortalError(''); setPortalAccessRetry(retry => retry + 1); }} title="Check the latest portal status from the server">Refresh</button>
                 <button className="btn sm" disabled={portalTelegramLoading || portalActionLoading || !portalTelegramLinked} onClick={() => void sendPortalLinkToTelegram()} title={!portalTelegramLinked ? 'Link this client to Telegram first' : undefined}>{portalTelegramLoading ? 'Sending…' : 'Send via Telegram'}</button>
                 {portalAccessEnabled && <button className="btn sm" disabled={portalActionLoading || portalAccessLoading} onClick={() => void pauseOrResumeSelectedClientPortalAccess('pause')}>{portalActionLoading ? 'Please wait…' : 'Pause access'}</button>}
                 {portalStatus === 'paused' && <button className="btn sm pri" disabled={portalActionLoading || portalAccessLoading} onClick={() => void pauseOrResumeSelectedClientPortalAccess('resume')}>{portalActionLoading ? 'Please wait…' : 'Resume access'}</button>}

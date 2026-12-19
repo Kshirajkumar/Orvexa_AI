@@ -67,7 +67,8 @@ async function fetchApiRequest(input: RequestInfo | URL, init?: RequestInit): Pr
   // Deduplicate concurrent identical GET requests without custom abort signals.
   if (method === 'GET' && !init?.signal) {
     const authHeader = request.headers.get('Authorization') || '';
-    const dedupeKey = `${request.url}::${authHeader}`;
+    const ifNoneMatch = request.headers.get('If-None-Match') || '';
+    const dedupeKey = `${request.url}::${authHeader}::${ifNoneMatch}`;
     const existing = inFlightGetRequests.get(dedupeKey);
     if (existing) {
       try {
@@ -637,6 +638,8 @@ export interface ClientPortalAccess {
   linked: boolean;
   email: string | null;
   createdAt: string | null;
+  updatedAt?: string | null;
+  version?: string;
   status: 'account_created' | 'invitation_pending' | 'invitation_expired' | 'paused' | 'revoked' | 'pending' | 'not_started';
   invitation?: { status: string; link: string; expiresAt: string } | null;
   portalLink: string | null;
@@ -644,20 +647,80 @@ export interface ClientPortalAccess {
   warning?: string | null;
 }
 
-export async function fetchClientPortalAccess(clientId: string): Promise<ClientPortalAccess> {
-  const response = await authRequest<{
-    success: boolean;
-    message?: string;
-    data?: ClientPortalAccess;
-  }>(
-    `${API_BASE_URL}/client-portal/clients/${encodeURIComponent(clientId)}/access`,
-    { method: 'GET', headers: authHeaders() },
-    true,
-  );
-  if (!response.success || !response.data) {
-    throw new Error(response.message || 'Could not load client portal access.');
+export type ClientPortalAccessFetchResult =
+  | { notModified: true }
+  | { notModified: false; data: ClientPortalAccess; etag: string | null };
+
+export async function fetchClientPortalAccessConditional(
+  clientId: string,
+  options: { etag?: string | null; fresh?: boolean } = {},
+): Promise<ClientPortalAccessFetchResult> {
+  const query = options.fresh ? '?fresh=1' : '';
+  const url = `${API_BASE_URL}/client-portal/clients/${encodeURIComponent(clientId)}/access${query}`;
+  const buildHeaders = (): Record<string, string> => {
+    const headers: Record<string, string> = { ...authHeaders() };
+    if (options.etag && !options.fresh) {
+      headers['If-None-Match'] = options.etag.startsWith('"') ? options.etag : `"${options.etag}"`;
+    }
+    return headers;
+  };
+
+  let res: Response;
+  try {
+    res = await fetch(url, { method: 'GET', headers: buildHeaders() });
+  } catch {
+    throw new Error('The Orvexa backend could not be reached. Check your connection and try again.');
   }
-  return response.data;
+
+  if (res.status === 401) {
+    const refreshed = await refreshSession();
+    if (refreshed?.token) {
+      try {
+        res = await fetch(url, { method: 'GET', headers: buildHeaders() });
+      } catch {
+        throw new Error('The Orvexa backend could not be reached. Check your connection and try again.');
+      }
+    } else {
+      window.dispatchEvent(new CustomEvent('taxflow:session-expired'));
+    }
+  }
+
+  if (res.status === 304) {
+    return { notModified: true };
+  }
+
+  let response: { success: boolean; message?: string; data?: ClientPortalAccess };
+  try {
+    response = await res.json() as { success: boolean; message?: string; data?: ClientPortalAccess };
+  } catch {
+    throw new Error(`The backend returned an invalid response (HTTP ${res.status}).`);
+  }
+
+  if (!res.ok || !response.success || !response.data) {
+    throw new Error(response.message || `Could not load client portal access (HTTP ${res.status}).`);
+  }
+
+  const headerEtag = res.headers.get('ETag');
+  const normalizedEtag = headerEtag
+    ? headerEtag.trim().replace(/^W\//i, '').replace(/^"|"$/g, '')
+    : (response.data.version || null);
+
+  return {
+    notModified: false,
+    data: {
+      ...response.data,
+      version: response.data.version || normalizedEtag || undefined,
+    },
+    etag: normalizedEtag,
+  };
+}
+
+export async function fetchClientPortalAccess(clientId: string): Promise<ClientPortalAccess> {
+  const result = await fetchClientPortalAccessConditional(clientId);
+  if (result.notModified) {
+    throw new Error('Could not load client portal access.');
+  }
+  return result.data;
 }
 
 export async function inviteClientToPortal(clientId: string): Promise<{ email: string; link: string; expiresAt: string | null; status: string }> {

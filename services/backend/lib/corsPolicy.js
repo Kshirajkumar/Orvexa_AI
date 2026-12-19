@@ -37,13 +37,15 @@ const corsOptions = {
   allowedHeaders: [
     'Content-Type',
     'Authorization',
+    'If-None-Match',
     'X-File-Name',
     'X-File-Mime-Type',
     'X-Upload-Purpose',
     'X-Upload-Purpose-Text',
     'X-Assessment-Year',
     'X-Client-Application'
-  ]
+  ],
+  exposedHeaders: ['ETag']
 };
 
 module.exports = { corsOptions, isAllowedCorsOrigin };
