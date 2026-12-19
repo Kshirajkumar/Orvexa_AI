@@ -16,6 +16,43 @@ function probeClamAv(executable) {
   }
 }
 
+function createReadinessCache(check, {
+  intervalMs = 30_000,
+  initialResult,
+  now = Date.now,
+} = {}) {
+  let result = initialResult;
+  let checkedAt = 0;
+  let refreshPromise = null;
+
+  function refresh() {
+    if (refreshPromise) return refreshPromise;
+    refreshPromise = Promise.resolve()
+      .then(check)
+      .then((nextResult) => {
+        result = nextResult;
+        checkedAt = now();
+        return result;
+      })
+      .catch(() => {
+        result = initialResult;
+        checkedAt = now();
+        return result;
+      })
+      .finally(() => {
+        refreshPromise = null;
+      });
+    return refreshPromise;
+  }
+
+  function get() {
+    if (!refreshPromise && now() - checkedAt >= intervalMs) refresh();
+    return result;
+  }
+
+  return { get, refresh };
+}
+
 async function checkExtractionReadiness({
   supabase,
   isConnected,
@@ -76,4 +113,4 @@ async function checkExtractionReadiness({
   };
 }
 
-module.exports = { checkExtractionReadiness, probeClamAv };
+module.exports = { checkExtractionReadiness, createReadinessCache, probeClamAv };

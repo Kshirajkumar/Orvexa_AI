@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { checkExtractionReadiness } = require('../lib/extractionReadiness');
+const { checkExtractionReadiness, createReadinessCache } = require('../lib/extractionReadiness');
 
 function fakeSupabase({ tableErrors = {}, bucket = { public: false }, bucketError = null } = {}) {
   return {
@@ -89,4 +89,32 @@ test('extraction readiness requires queue schema only when async execution is en
   });
   assert.equal(result.status, 'unavailable');
   assert.equal(result.dependencies.queue, 'unavailable');
+});
+
+test('readiness cache serves immediately and coalesces background checks', async () => {
+  const initialResult = { status: 'unavailable', dependencies: { worker: 'unavailable' } };
+  const readyResult = { status: 'ready', dependencies: { worker: 'ready' } };
+  let resolveCheck;
+  let checkCalls = 0;
+  const cache = createReadinessCache(() => {
+    checkCalls += 1;
+    return new Promise((resolve) => { resolveCheck = resolve; });
+  }, { initialResult });
+
+  assert.strictEqual(cache.get(), initialResult);
+  assert.strictEqual(cache.get(), initialResult);
+  await Promise.resolve();
+  assert.equal(checkCalls, 1);
+
+  resolveCheck(readyResult);
+  await cache.refresh();
+  assert.strictEqual(cache.get(), readyResult);
+});
+
+test('readiness cache fails closed when a background check throws', async () => {
+  const initialResult = { status: 'unavailable', dependencies: { worker: 'unavailable' } };
+  const cache = createReadinessCache(async () => { throw new Error('probe failed'); }, { initialResult });
+
+  await cache.refresh();
+  assert.strictEqual(cache.get(), initialResult);
 });

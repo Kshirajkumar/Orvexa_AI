@@ -41,7 +41,7 @@ const { getRequestAttribution } = require('./lib/requestAttribution');
 const { corsOptions } = require('./lib/corsPolicy');
 const logger = require('./lib/logger');
 const { checkPythonExtractionWorker, stopWarmWorkerDaemon } = require('./lib/pythonExtractionBridge');
-const { checkExtractionReadiness } = require('./lib/extractionReadiness');
+const { checkExtractionReadiness, createReadinessCache } = require('./lib/extractionReadiness');
 const { getStorageBucket } = require('./lib/documentStorage');
 const {
   getKeepAliveStatus,
@@ -49,6 +49,29 @@ const {
   startKeepAliveWorker,
   stopKeepAliveWorker
 } = require('./lib/keepAliveWorker');
+
+const initialExtractionReadiness = {
+  status: 'unavailable',
+  dependencies: {
+    worker: 'unavailable',
+    database: 'unavailable',
+    storage: 'unavailable',
+    queue: process.env.EXTRACTION_ASYNC_ENABLED === 'true' ? 'unavailable' : 'not_required',
+    malwareScanner: process.env.ORVEXA_REQUIRE_MALWARE_SCAN === 'true' ? 'unavailable' : 'not_required',
+  },
+};
+const extractionReadinessCache = createReadinessCache(async () => {
+  const extractionWorker = await checkPythonExtractionWorker();
+  return checkExtractionReadiness({
+    supabase,
+    isConnected,
+    workerReady: extractionWorker.status === 'ready',
+    bucketName: getStorageBucket(),
+    queueEnabled: process.env.EXTRACTION_ASYNC_ENABLED === 'true',
+    requireMalwareScan: process.env.ORVEXA_REQUIRE_MALWARE_SCAN === 'true',
+    clamAvBin: process.env.ORVEXA_CLAMAV_BIN || '',
+  });
+}, { intervalMs: 30_000, initialResult: initialExtractionReadiness });
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -134,28 +157,15 @@ app.get('/api/v1/health', (_req, res) => {
   res.json({ status: 'ok', service: 'Orvexa Backend API' });
 });
 
-// Readiness verifies the dependency required by document extraction without exposing ops data.
-app.get('/api/v1/health/ready', async (_req, res) => {
-  try {
-    const extractionWorker = await checkPythonExtractionWorker();
-    const readiness = await checkExtractionReadiness({
-      supabase,
-      isConnected,
-      workerReady: extractionWorker.status === 'ready',
-      bucketName: getStorageBucket(),
-      queueEnabled: process.env.EXTRACTION_ASYNC_ENABLED === 'true',
-      requireMalwareScan: process.env.ORVEXA_REQUIRE_MALWARE_SCAN === 'true',
-      clamAvBin: process.env.ORVEXA_CLAMAV_BIN || '',
-    });
-    const ready = readiness.status === 'ready';
-    res.status(ready ? 200 : 503).json({
-      status: ready ? 'ok' : 'not_ready',
-      service: 'Orvexa Backend API',
-      dependencies: readiness.dependencies,
-    });
-  } catch {
-    res.status(503).json({ status: 'not_ready', service: 'Orvexa Backend API' });
-  }
+// Readiness is refreshed out of band so diagnostics never block the API or platform probes.
+app.get('/api/v1/health/ready', (_req, res) => {
+  const readiness = extractionReadinessCache.get();
+  const ready = readiness.status === 'ready';
+  res.status(ready ? 200 : 503).json({
+    status: ready ? 'ok' : 'not_ready',
+    service: 'Orvexa Backend API',
+    dependencies: readiness.dependencies,
+  });
 });
 
 function requireOpsToken(req, res, next) {
@@ -311,6 +321,7 @@ const server = app.listen(PORT, () => {
     storage: process.env.SUPABASE_STORAGE_BUCKET ? 'configured' : 'not_configured'
   });
   logger.info('SERVER', 'health endpoint ready', { path: '/api/v1/health' });
+  extractionReadinessCache.refresh();
   telegramRouter.configureWebhook().catch((error) => {
     logger.error('TELEGRAM', 'webhook auto-configuration failed', { error });
   });
