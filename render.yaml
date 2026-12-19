@@ -1,7 +1,7 @@
 services:
   - type: web
-    name: orvexa-ai
-    branch: main
+    name: Orvexa_AI
+    branch: new-extraction-worker-better-faster-more-reliable
     runtime: docker
     dockerfilePath: ./services/backend/Dockerfile
     dockerContext: .
