@@ -2,12 +2,25 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { checkExtractionReadiness, createReadinessCache } = require('../lib/extractionReadiness');
 
-function fakeSupabase({ tableErrors = {}, bucket = { public: false }, bucketError = null } = {}) {
+function fakeSupabase({ tableErrors = {}, bucket = { public: false }, bucketError = null, hangTables = [] } = {}) {
   return {
     from(table) {
       return {
         select() {
-          return { limit: async () => ({ data: null, error: tableErrors[table] || null }) };
+          let signal;
+          return {
+            abortSignal(nextSignal) { signal = nextSignal; return this; },
+            limit: async () => {
+              if (hangTables.includes(table)) {
+                await new Promise((resolve, reject) => {
+                  const rejectOnAbort = () => reject(new Error('request aborted'));
+                  if (signal?.aborted) rejectOnAbort();
+                  else signal?.addEventListener('abort', rejectOnAbort, { once: true });
+                });
+              }
+              return { data: null, error: tableErrors[table] || null };
+            },
+          };
         },
       };
     },
@@ -89,6 +102,22 @@ test('extraction readiness requires queue schema only when async execution is en
   });
   assert.equal(result.status, 'unavailable');
   assert.equal(result.dependencies.queue, 'unavailable');
+});
+
+test('extraction readiness aborts stalled database probes and fails closed within its deadline', async () => {
+  const startedAt = Date.now();
+  const result = await checkExtractionReadiness({
+    supabase: fakeSupabase({ hangTables: ['documents_metadata'] }),
+    isConnected: true,
+    workerReady: true,
+    bucketName: 'taxflow-intake',
+    probeTimeoutMs: 5,
+  });
+
+  assert.equal(result.status, 'unavailable');
+  assert.equal(result.dependencies.database, 'unavailable');
+  assert.equal(result.dependencies.storage, 'ready');
+  assert.ok(Date.now() - startedAt < 500);
 });
 
 test('readiness cache serves immediately and coalesces background checks', async () => {

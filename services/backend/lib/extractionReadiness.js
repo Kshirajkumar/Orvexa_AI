@@ -62,6 +62,7 @@ async function checkExtractionReadiness({
   requireMalwareScan = false,
   clamAvBin = '',
   scanClamAv = probeClamAv,
+  probeTimeoutMs = 8_000,
 }) {
   const result = {
     worker: workerReady ? 'ready' : 'unavailable',
@@ -73,13 +74,21 @@ async function checkExtractionReadiness({
 
   const schemaIssues = [];
   if (isConnected && supabase) {
+    const probeSignal = AbortSignal.timeout(probeTimeoutMs);
+    let storageTimer;
+    const storageTimeout = new Promise((resolve) => {
+      storageTimer = setTimeout(() => resolve({ data: null, error: new Error('Storage readiness probe timed out.') }), probeTimeoutMs);
+      storageTimer.unref?.();
+    });
     const [documents, versions, queue, storage] = await Promise.allSettled([
-      supabase.from('documents_metadata').select('id, extraction_cancel_requested_at, extraction_error', { head: true }).limit(1),
-      supabase.from('extraction_versions').select('id', { head: true }).limit(1),
+      supabase.from('documents_metadata').select('id, extraction_cancel_requested_at, extraction_error', { head: true }).abortSignal(probeSignal).limit(1),
+      supabase.from('extraction_versions').select('id', { head: true }).abortSignal(probeSignal).limit(1),
       queueEnabled
-        ? supabase.from('extraction_jobs').select('id', { head: true }).limit(1)
+        ? supabase.from('extraction_jobs').select('id', { head: true }).abortSignal(probeSignal).limit(1)
         : Promise.resolve({ error: null }),
-      bucketName ? supabase.storage.getBucket(bucketName) : Promise.resolve({ error: new Error('Storage bucket is not configured.') }),
+      bucketName
+        ? Promise.race([supabase.storage.getBucket(bucketName), storageTimeout]).finally(() => clearTimeout(storageTimer))
+        : Promise.resolve({ error: new Error('Storage bucket is not configured.') }),
     ]);
     if (documents.status === 'fulfilled' && documents.value?.error) {
       schemaIssues.push(`documents_metadata:${documents.value.error.code || 'error'}`);
