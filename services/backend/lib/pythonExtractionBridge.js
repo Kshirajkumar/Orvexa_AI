@@ -148,7 +148,11 @@ async function checkPythonExtractionWorker({ pythonBin, timeoutMs = 15_000 } = {
   for (const candidate of getPythonCandidates(pythonBin)) {
     if (path.isAbsolute(candidate) && !fs.existsSync(candidate)) continue;
     try {
-      await execFileAsync(candidate, ['-c', 'import PIL, pypdfium2, pdfplumber, openpyxl, paddle, paddleocr, paddlex, docx'], {
+      // Readiness runs repeatedly in production. Importing Paddle/PaddleOCR here
+      // can take several seconds and hundreds of MiB, starving the API on small
+      // instances. The image build performs real imports; this runtime probe
+      // checks that every required module is discoverable without loading models.
+      await execFileAsync(candidate, ['-c', "import importlib.util, sys; modules = ('PIL', 'pypdfium2', 'pdfplumber', 'openpyxl', 'paddle', 'paddleocr', 'paddlex', 'docx', 'orvexa_core_rs'); missing = [name for name in modules if importlib.util.find_spec(name) is None]; print(','.join(missing)); sys.exit(1 if missing else 0)"], {
         cwd: WORKER_DIR,
         env: buildIsolatedWorkerEnv(),
         timeout: timeoutMs,
