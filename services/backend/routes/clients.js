@@ -140,6 +140,7 @@ let fallbackClients = [
 ];
 
 const CLIENT_CACHE_LIMIT = 100;
+const CLIENT_LIST_MAX_ATTEMPTS = 3;
 const clientsCache = new Map();
 const clientsCacheVersions = new Map();
 
@@ -166,10 +167,10 @@ router.get('/', async (req, res) => {
       if (cachedClients) {
         return res.json({ success: true, count: cachedClients.length, source: 'supabase', data: cachedClients });
       }
-      let cacheVersion;
       let data;
-      do {
-        cacheVersion = clientsCacheVersions.get(userId) || 0;
+      let stable = false;
+      for (let attempt = 0; attempt < CLIENT_LIST_MAX_ATTEMPTS; attempt += 1) {
+        const cacheVersion = clientsCacheVersions.get(userId) || 0;
         const result = await supabase
           .from('clients')
           .select('*, supported_countries(country_name,currency_code)')
@@ -178,7 +179,14 @@ router.get('/', async (req, res) => {
           .order('created_at', { ascending: false });
         if (result.error) throw result.error;
         data = result.data;
-      } while ((clientsCacheVersions.get(userId) || 0) !== cacheVersion);
+        if ((clientsCacheVersions.get(userId) || 0) === cacheVersion) {
+          stable = true;
+          break;
+        }
+      }
+      if (!stable) {
+        return res.status(503).json({ success: false, message: 'Client data is changing. Please retry shortly.' });
+      }
       const clients = data.map(client => ({ ...client, country_name: client.supported_countries?.country_name, currency_code: client.supported_countries?.currency_code }));
       storeClientsCache(userId, clients);
       clientsCacheVersions.delete(userId);

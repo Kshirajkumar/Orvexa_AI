@@ -1532,8 +1532,10 @@ async function runBackendDocumentExtraction(
     const jobId = json.data?.jobId;
     if (typeof jobId !== 'string') throw new Error('The extraction queue returned an invalid job identifier.');
     const deadline = Date.now() + 10 * 60 * 1000;
-    while (Date.now() < deadline) {
-      await delayApiRetry(1500, signal || new AbortController().signal);
+    for (let attempt = 0; attempt < 64 && Date.now() < deadline; attempt += 1) {
+      const delay = Math.min(1500 * (2 ** Math.min(attempt, 3)), 10_000, deadline - Date.now());
+      await delayApiRetry(Math.max(0, delay), signal || new AbortController().signal);
+      if (Date.now() >= deadline) break;
       let statusResponse: Response;
       try {
         statusResponse = await fetch(`${API_BASE_URL}/extraction/jobs/${encodeURIComponent(jobId)}`, {
@@ -1542,8 +1544,10 @@ async function runBackendDocumentExtraction(
         });
       } catch (error) {
         if (error instanceof DOMException && error.name === 'AbortError') throw error;
+        if (error instanceof TypeError && !signal?.aborted) continue;
         throw new Error('The extraction job status is unavailable. Refresh the extraction queue to check its progress.');
       }
+      if ([429, 502, 503, 504].includes(statusResponse.status)) continue;
       let statusJson: any;
       try { statusJson = await statusResponse.json(); } catch {
         throw new Error(`The extraction service returned an invalid job status (HTTP ${statusResponse.status}).`);
