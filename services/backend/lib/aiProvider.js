@@ -3,6 +3,31 @@ const { TAXFLOW_SYSTEM_PROMPT } = require('./systemPrompt');
 const { fetchWithRetry } = require('./providerRequest');
 
 const PROVIDER_TIMEOUT_MS = 30000;
+const LAST_USED_WRITE_INTERVAL_MS = 5 * 60 * 1000;
+const lastUsedWriteAt = new Map();
+
+async function recordIntegrationUse(database, integrationId, now = Date.now()) {
+  const previousWriteAt = lastUsedWriteAt.get(integrationId);
+  if (previousWriteAt !== undefined && now - previousWriteAt < LAST_USED_WRITE_INTERVAL_MS) return false;
+
+  // Reserve the throttle slot before the await so concurrent requests do not
+  // all write the same operational timestamp. Roll it back on DB failure.
+  lastUsedWriteAt.delete(integrationId);
+  lastUsedWriteAt.set(integrationId, now);
+  if (lastUsedWriteAt.size > 1_000) {
+    const oldestId = lastUsedWriteAt.keys().next().value;
+    if (oldestId !== undefined && oldestId !== integrationId) lastUsedWriteAt.delete(oldestId);
+  }
+  const { error } = await database
+    .from('integration_secrets')
+    .update({ last_used_at: new Date(now).toISOString() })
+    .eq('id', integrationId);
+  if (error) {
+    if (lastUsedWriteAt.get(integrationId) === now) lastUsedWriteAt.delete(integrationId);
+    return false;
+  }
+  return true;
+}
 
 function configurationError(message) {
   const error = new Error(message);
@@ -112,10 +137,7 @@ async function generateGeminiChat({ ownerUserId, messages }) {
     throw emptyError;
   }
 
-  await supabase
-    .from('integration_secrets')
-    .update({ last_used_at: new Date().toISOString() })
-    .eq('id', config.integrationId);
+  await recordIntegrationUse(supabase, config.integrationId);
 
   return {
     text,
@@ -126,4 +148,4 @@ async function generateGeminiChat({ ownerUserId, messages }) {
   };
 }
 
-module.exports = { getGeminiConfig, generateGeminiChat };
+module.exports = { getGeminiConfig, generateGeminiChat, recordIntegrationUse };

@@ -171,17 +171,19 @@ router.get('/summary', async (req, res) => {
     const getCount = (arr, status) => arr.filter(t => t.status === status).length;
 
     if (isConnected) {
-      const ownedClientIds = await getOwnedClientIds(req.user.id);
-      const { data, error } = await supabase.from('compliance_tasks').select('status').in('client_id', ownedClientIds.length ? ownedClientIds : ['00000000-0000-0000-0000-000000000000']);
+      const { data, error } = await supabase.rpc('get_deadlines_summary', {
+        p_user_id: req.user.id,
+      });
       if (error) throw error;
+      const summary = Array.isArray(data) ? data[0] : data;
       return res.json({
         success: true, source: 'supabase',
         data: {
-          total: data.length,
-          pending: data.filter(t => t.status === 'Pending').length,
-          inProgress: data.filter(t => t.status === 'In Progress').length,
-          docsReceived: data.filter(t => t.status === 'Docs Received').length,
-          filed: data.filter(t => t.status === 'Filed').length
+          total: Number(summary?.total || 0),
+          pending: Number(summary?.pending || 0),
+          inProgress: Number(summary?.in_progress || 0),
+          docsReceived: Number(summary?.docs_received || 0),
+          filed: Number(summary?.filed || 0)
         }
       });
     }

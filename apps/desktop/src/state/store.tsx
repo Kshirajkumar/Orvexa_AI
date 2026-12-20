@@ -8,7 +8,7 @@ import {
 import { vnow, ago } from '../lib/format';
 import { currentCalendarPeriod } from '../lib/assessmentYear';
 import { nextTaskFor, pendingBill, missing } from '../lib/domain';
-import { apiGetMe, fetchClients, fetchDocuments, fetchWhatsAppMessages, fetchComplianceTasks, type AuthUser } from '../lib/api';
+import { apiGetMe, clearApiReadCache, fetchClients, fetchDocuments, fetchWhatsAppMessages, fetchComplianceTasks, type AuthUser } from '../lib/api';
 import { clearClientPortalAccessCache, invalidateClientPortalAccessCache } from '../lib/clientPortalCache';
 
 export interface Settings {
@@ -244,6 +244,7 @@ function reducer(state: AppState, action: Action): AppState {
     case 'SESSION_ACTIVE':
       return { ...state, sessionStatus: 'active' };
     case 'SESSION_INVALID':
+      clearApiReadCache();
       return { ...state, sessionStatus: 'expired' };
     case 'COMPLETE_ONBOARDING': {
       if (!state.currentUser) return state;
@@ -286,6 +287,7 @@ function reducer(state: AppState, action: Action): AppState {
       };
     }
     case 'LOGOUT': {
+      clearApiReadCache();
       try {
         localStorage.removeItem('taxflow_session');
         if (state.currentUser) localStorage.removeItem(clientCacheKey(state.currentUser.id));
@@ -440,6 +442,7 @@ function reducer(state: AppState, action: Action): AppState {
       return { ...state, clients };
     }
     case 'API_DATA_LOADED': {
+      if (action.payload.userId && state.currentUser?.id !== action.payload.userId) return state;
       const { apiClients, apiDocs, apiMsgs, apiTasks } = action.payload;
 
       const mappedClients = Array.isArray(apiClients) ? mapApiClients(apiClients) : state.clients;

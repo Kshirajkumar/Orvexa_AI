@@ -5,7 +5,7 @@ import { ThemeToggle } from './ThemeToggle';
 import { BrandLogo } from './BrandLogo';
 import { useAppState, useDispatch } from '../state/store';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { fetchNotifications, markNotificationsRead, searchTelegramMessages, searchCloudDocuments, type NotificationItem, type TelegramSearchResult, type CloudDocumentSearchResult } from '../lib/api';
+import { fetchNotifications, fetchClients, fetchDocuments, fetchWhatsAppMessages, fetchComplianceTasks, markNotificationsRead, searchTelegramMessages, searchCloudDocuments, type NotificationItem, type TelegramSearchResult, type CloudDocumentSearchResult } from '../lib/api';
 import type { Page } from '../types';
 import { emitToast, TOAST_EVENT, type ToastPayload } from '../lib/toast';
 
@@ -56,6 +56,7 @@ export function Titlebar() {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [refreshingWorkspace, setRefreshingWorkspace] = useState(false);
   const [cloudDocumentResults, setCloudDocumentResults] = useState<CloudDocumentSearchResult[]>([]);
   const [telegramSearchResults, setTelegramSearchResults] = useState<TelegramSearchResult[]>([]);
   const [vaultSearchLoading, setVaultSearchLoading] = useState(false);
@@ -344,6 +345,29 @@ export function Titlebar() {
     setFocused(false);
   }
 
+  async function refreshWorkspaceData() {
+    if (!s.currentUser || refreshingWorkspace) return;
+    const userId = s.currentUser.id;
+    setRefreshingWorkspace(true);
+    try {
+      const [clients, documents, messages, tasks, notificationResult] = await Promise.all([
+        fetchClients({ forceRefresh: true }),
+        fetchDocuments(undefined, { forceRefresh: true }),
+        fetchWhatsAppMessages({ forceRefresh: true }),
+        fetchComplianceTasks({ forceRefresh: true }),
+        fetchNotifications({ forceRefresh: true }),
+      ]);
+      dispatch({ type: 'API_CLIENTS_LOADED', userId, clients });
+      dispatch({ type: 'API_DATA_LOADED', payload: { userId, apiDocs: documents, apiMsgs: messages, apiTasks: tasks } });
+      setNotifications(notificationResult.data);
+      setUnreadNotifications(notificationResult.unreadCount);
+    } catch (error) {
+      emitToast({ kind: 'error', title: 'Refresh failed', message: error instanceof Error ? error.message : 'Workspace data could not be refreshed.' });
+    } finally {
+      setRefreshingWorkspace(false);
+    }
+  }
+
   return (
     <header className="titlebar">
       {/* Brand */}
@@ -433,6 +457,15 @@ export function Titlebar() {
 
       {/* Right Controls */}
       <div className="wc">
+        <button
+          className="wc-action-btn"
+          onClick={() => void refreshWorkspaceData()}
+          disabled={refreshingWorkspace}
+          aria-label={refreshingWorkspace ? 'Refreshing workspace data' : 'Refresh workspace data from the server'}
+          title="Refresh workspace data from the server"
+        >
+          <Icon name="refresh" size={15} className={refreshingWorkspace ? 'ic spin' : 'ic'} />
+        </button>
         {/* Notifications */}
         <div className="wc-notification-wrap">
           <button className={`wc-action-btn wc-notif${notificationsOpen ? ' active' : ''}`} onClick={() => {
