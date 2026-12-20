@@ -7,9 +7,9 @@
  * Personal profile and optional initial client setup.
  */
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useAppState, useDispatch } from '../state/store';
-import { apiCompleteOnboarding, apiUpdateProfile, createClient } from '../lib/api';
+import { apiCompleteOnboarding, apiUpdateProfile, createClient, fetchClients } from '../lib/api';
 import { ClientFormCard, type ClientFormValues } from '../components/ClientFormCard';
 import { BrandLogo } from '../components/BrandLogo';
 
@@ -28,8 +28,11 @@ export function OnboardingFlow() {
   const [practiceType, setPracticeType] = useState(user.practiceType || 'Chartered Accountant (CA)');
   const [membershipNo, setMembershipNo] = useState(user.membershipNo || '');
   const [clients, setClients] = useState<ClientDraft[]>([]);
-  const [step1Loading, setStep1Loading] = useState(false);
-  const [step1Error, setStep1Error] = useState('');
+  const [step, setStep] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const savedClientIds = useRef(new Set<string>());
+  const profileSaved = useRef(false);
 
   function addClient() {
     setClients(prev => [
@@ -46,21 +49,53 @@ export function OnboardingFlow() {
     setClients(prev => prev.filter(c => c.id !== id));
   }
 
-  // Save the profile and any clients added during onboarding.
-  async function handleStep1Submit() {
-    if (!name.trim()) { setStep1Error('Please enter your full name.'); return; }
-    setStep1Loading(true);
-    setStep1Error('');
+  function restartOnboarding() {
+    setName(user.name || '');
+    setPracticeType(user.practiceType || 'Chartered Accountant (CA)');
+    setMembershipNo(user.membershipNo || '');
+    setClients([]);
+    setStep(0);
+    setSaveError('');
+    savedClientIds.current.clear();
+    profileSaved.current = false;
+  }
+
+  function continueToClients() {
+    if (!name.trim()) {
+      setSaveError('Please enter your full name before continuing.');
+      return;
+    }
+    setSaveError('');
+    setStep(1);
+  }
+
+  function continueToReview() {
+    const validClients = clients.filter(client => client.name.trim());
+    if (validClients.some(client => !client.countryId)) {
+      setSaveError('Please select a country for every client you added.');
+      return;
+    }
+    setSaveError('');
+    setStep(2);
+  }
+
+  // Nothing is sent to the backend until the user confirms the final review.
+  async function finishOnboarding() {
+    if (saving) return;
+    setSaving(true);
+    setSaveError('');
 
     try {
-      // Update profile in Supabase
-      const profileRes = await apiUpdateProfile({ name: name.trim(), practiceType, membershipNo: membershipNo.trim() || undefined });
-      if (!profileRes.success) throw new Error(profileRes.message || 'Failed to update profile');
+      if (!profileSaved.current) {
+        const profileRes = await apiUpdateProfile({ name: name.trim(), practiceType, membershipNo: membershipNo.trim() || undefined });
+        if (!profileRes.success) throw new Error(profileRes.message || 'We could not save your practice details. Please try again.');
+        if (profileRes.user) dispatch({ type: 'UPDATE_USER', user: profileRes.user });
+        profileSaved.current = true;
+      }
 
-      // Create each client
-      const validClients = clients.filter(c => c.name.trim().length > 0);
-      if (validClients.some(c => !c.countryId)) throw new Error('Please select a country for every client before continuing.');
+      const validClients = clients.filter(client => client.name.trim());
       for (const c of validClients) {
+        if (savedClientIds.current.has(c.id)) continue;
         const created = await createClient({
           name: c.name.trim(),
           pan: c.pan.trim(),
@@ -73,15 +108,19 @@ export function OnboardingFlow() {
           status: 'active'
         });
         if (!created) throw new Error(`Could not save client "${c.name.trim()}". Please try again.`);
+        savedClientIds.current.add(c.id);
       }
 
       const completion = await apiCompleteOnboarding();
       if (!completion.success) throw new Error(completion.message || 'Could not complete onboarding.');
+      const savedClients = await fetchClients();
+      dispatch({ type: 'API_CLIENTS_LOADED', userId: user.id, clients: savedClients });
       dispatch({ type: 'COMPLETE_ONBOARDING' });
-    } catch (err: any) {
-      setStep1Error(err.message || 'Something went wrong. Please try again.');
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '';
+      setSaveError(message || 'Something unexpected happened while saving. Your answers are still here. Please try again, restart setup, or sign out.');
     } finally {
-      setStep1Loading(false);
+      setSaving(false);
     }
   }
 
@@ -102,54 +141,56 @@ export function OnboardingFlow() {
         {/* ── STEP 1: Profile & Clients ── */}
           <div className="ob-body">
             <div className="ob-welcome-kicker"><span className="ob-kicker-dot" /> Workspace setup <span>Private by design</span></div>
-            <h1 className="ob-title">Set Up Your Practice</h1>
-            <p className="ob-subtitle">Let's configure your personal CA workspace and add your first clients so Orvexa is ready to go from day one.</p>
+            <h1 className="ob-title">{step === 0 ? 'Set Up Your Practice' : step === 1 ? 'Add Your First Clients' : 'Review Your Setup'}</h1>
+            <p className="ob-subtitle">{step === 0 ? 'Tell us about your practice. Your answers stay here until you finish.' : step === 1 ? 'Add clients now, or continue and add them later.' : 'Check your answers. We only save them when you finish setup.'}</p>
 
             <div className="ob-setup-rail" aria-label="Onboarding stages">
-              <div className="is-active"><b>01</b><span>Your practice</span></div>
-              <div><b>02</b><span>First client</span></div>
-              <div><b>03</b><span>Workspace ready</span></div>
+              <div className={step === 0 ? 'is-active' : ''}><b>01</b><span>Your practice</span></div>
+              <div className={step === 1 ? 'is-active' : ''}><b>02</b><span>First client</span></div>
+              <div className={step === 2 ? 'is-active' : ''}><b>03</b><span>Review & save</span></div>
             </div>
 
-            <div className="ob-section-label">Your Practice Details</div>
-            <div className="ob-form-grid">
-              <input className="ob-input" placeholder="Your Full Name *" value={name} onChange={e => setName(e.target.value)} />
-              <select className="ob-input ob-select" value={practiceType} onChange={e => setPracticeType(e.target.value)}>
-                <option>Chartered Accountant (CA)</option>
-                <option>Individual</option>
-              </select>
-              <input className="ob-input" placeholder="ICAI / Membership No. (optional)" value={membershipNo} onChange={e => setMembershipNo(e.target.value)} />
-            </div>
+            {step === 0 && <>
+              <div className="ob-section-label">Your Practice Details</div>
+              <div className="ob-form-grid">
+                <input className="ob-input" placeholder="Your Full Name *" value={name} onChange={e => setName(e.target.value)} />
+                <select className="ob-input ob-select" value={practiceType} onChange={e => setPracticeType(e.target.value)}>
+                  <option>Chartered Accountant (CA)</option>
+                  <option>Individual</option>
+                </select>
+                <input className="ob-input" placeholder="ICAI / Membership No. (optional)" value={membershipNo} onChange={e => setMembershipNo(e.target.value)} />
+              </div>
+            </>}
 
-            <div className="ob-section-label ob-mt">
-              Your Clients
-              <span className="ob-label-hint">Add some clients now or skip to add later</span>
-            </div>
-            <div className="ob-clients-list">
-              {clients.map(c => (
-                <ClientFormCard
-                  key={c.id}
-                  form={c}
-                  onChange={(field, value) => updateClient(c.id, field, value)}
-                  dismissLabel="Remove"
-                  onDismiss={() => removeClient(c.id)}
-                />
-              ))}
-              {clients.length === 0 && (
-                <div className="ob-empty-clients">
-                  <span>No clients added yet</span>
-                </div>
-              )}
-            </div>
-            <button className="ob-add-client-btn" onClick={addClient}>+ Add a Client</button>
+            {step === 1 && <>
+              <div className="ob-section-label">Your Clients <span className="ob-label-hint">Optional — you can add clients later</span></div>
+              <div className="ob-clients-list">
+                {clients.map(c => <ClientFormCard key={c.id} form={c} onChange={(field, value) => updateClient(c.id, field, value)} dismissLabel="Remove" onDismiss={() => removeClient(c.id)} />)}
+                {clients.length === 0 && <div className="ob-empty-clients"><span>No clients added yet</span></div>}
+              </div>
+              <button className="ob-add-client-btn" onClick={addClient}>+ Add a Client</button>
+            </>}
 
-            {step1Error && <div className="ob-error">{step1Error}</div>}
+            {step === 2 && <div className="ob-review-summary">
+              <div><b>Your name</b><span>{name.trim()}</span></div>
+              <div><b>Practice type</b><span>{practiceType}</span></div>
+              {membershipNo.trim() && <div><b>Membership number</b><span>{membershipNo.trim()}</span></div>}
+              <div><b>Clients to add</b><span>{clients.filter(client => client.name.trim()).map(client => client.name.trim()).join(', ') || 'None — add them later'}</span></div>
+            </div>}
+
+            {saveError && <div className="ob-error" role="alert">{saveError}</div>}
 
             <div className="ob-actions">
-              <button className="ob-skip" onClick={() => void handleStep1Submit()}>Continue</button>
-              <button className="ob-btn-primary" onClick={handleStep1Submit} disabled={step1Loading}>
-                {step1Loading ? <span className="ob-spinner" /> : 'Save & Finish'}
-              </button>
+              {step > 0 ? <button className="ob-skip" onClick={() => { setSaveError(''); setStep(step - 1); }} disabled={saving}>Back</button> : <button className="ob-skip" onClick={restartOnboarding} disabled={saving}>Restart</button>}
+              {step === 0 && <button className="ob-btn-primary" onClick={continueToClients}>Continue</button>}
+              {step === 1 && <button className="ob-btn-primary" onClick={continueToReview}>Review setup</button>}
+              {step === 2 && <button className="ob-btn-primary" onClick={() => void finishOnboarding()} disabled={saving}>
+                {saving ? <span className="ob-spinner" /> : 'Finish & Save'}
+              </button>}
+            </div>
+            <div className="ob-recovery-actions">
+              <button onClick={restartOnboarding} disabled={saving}>Restart setup</button>
+              <button onClick={() => dispatch({ type: 'LOGOUT' })} disabled={saving}>Sign out</button>
             </div>
           </div>
 
@@ -479,6 +520,15 @@ export function OnboardingFlow() {
         }
         .ob-vault-preview code { font-family: monospace; word-break: break-all; }
 
+        .ob-review-summary { display: grid; gap: 10px; margin: 22px 0; }
+        .ob-review-summary > div { display: flex; justify-content: space-between; gap: 16px; padding: 13px 15px; border: 1px solid rgba(255,255,255,.08); border-radius: 10px; background: rgba(255,255,255,.035); }
+        .ob-review-summary b { color: rgba(255,255,255,.55); font-size: 12px; }
+        .ob-review-summary span { color: rgba(255,255,255,.9); text-align: right; overflow-wrap: anywhere; }
+        .ob-recovery-actions { display: flex; justify-content: flex-end; gap: 14px; margin-top: 14px; }
+        .ob-recovery-actions button { border: 0; padding: 4px 0; background: transparent; color: rgba(255,255,255,.55); font: inherit; font-size: 12px; cursor: pointer; }
+        .ob-recovery-actions button:hover:not(:disabled) { color: #fff; }
+        .ob-recovery-actions button:disabled { opacity: .45; cursor: not-allowed; }
+
         .ob-vault-success {
           display: flex;
           align-items: center;
@@ -554,6 +604,8 @@ export function OnboardingFlow() {
           .ob-form-grid { grid-template-columns: 1fr; }
           .ob-actions { flex-direction: column-reverse; align-items: stretch; }
           .ob-btn-primary, .ob-skip { justify-content: center; width: 100%; }
+          .ob-review-summary > div { flex-direction: column; gap: 5px; }
+          .ob-review-summary span { text-align: left; }
         }
 
         /* Scrollbar */

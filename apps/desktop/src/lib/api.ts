@@ -341,7 +341,8 @@ async function authRequest<T extends { success: boolean; message?: string }>(
       } catch {
         throw new Error('The Orvexa backend could not be reached. Check your connection and try again.');
       }
-    } else {
+    }
+    if (res.status === 401) {
       window.dispatchEvent(new CustomEvent('taxflow:session-expired'));
     }
   }
@@ -617,12 +618,11 @@ export async function apiUpdateProfile(data: {
   practiceType?: string;
   membershipNo?: string;
 }): Promise<AuthResponse> {
-  const res = await fetch(`${API_BASE_URL}/auth/profile`, {
-    method: 'PATCH',
-    headers: authHeaders(),
-    body: JSON.stringify(data)
-  });
-  return res.json();
+  return authRequest<AuthResponse>(
+    `${API_BASE_URL}/auth/profile`,
+    { method: 'PATCH', headers: authHeaders(), body: JSON.stringify(data) },
+    true,
+  );
 }
 
 export async function apiCompleteOnboarding(): Promise<{ success: boolean; message?: string }> {
@@ -809,16 +809,14 @@ export async function createClient(clientData: Partial<Client>): Promise<Client 
       filing_types: clientData.filingTypes || [],
   };
   try {
-    const res = await fetch(`${API_BASE_URL}/clients`, {
+    const json = await authRequest<{ success: boolean; message?: string; data?: Client }>(`${API_BASE_URL}/clients`, {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify(payload)
-    });
-    let json: any;
-    try { json = await res.json(); } catch { throw new Error(`The backend returned an invalid response (HTTP ${res.status}).`); }
-    if (!res.ok || !json.success) throw new Error(json.message || `Failed to save client (HTTP ${res.status}).`);
+    }, true);
+    if (!json.success) throw new Error(json.message || 'Failed to save client.');
 
-    return json.data;
+    return json.data || null;
   } catch (err: any) {
     if (err instanceof TypeError) {
       throw new Error('The TaxFlow.AI backend is not reachable. Start the app with “npm run dev:full” and try again.');
