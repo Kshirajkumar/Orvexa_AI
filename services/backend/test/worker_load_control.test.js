@@ -45,5 +45,7 @@ test('permanent request, authorization, and schema errors are not retried', () =
   assert.equal(control.isRetryableWorkerError({ code: '42501' }), false);
   assert.equal(control.isRetryableWorkerError({ code: 'PGRST003' }), true);
   assert.equal(control.isRetryableWorkerError({ status: 503 }), true);
-  assert.equal(control.isRetryableWorkerError(new Error('socket timeout')), true);
+  assert.equal(control.isRetryableWorkerError(new TypeError('fetch failed')), true);
+  assert.equal(control.isRetryableWorkerError(new Error('unclassified failure')), false);
+  assert.equal(control.isRetryableWorkerError({ status: 502 }), false);
 });

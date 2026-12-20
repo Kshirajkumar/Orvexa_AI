@@ -3,24 +3,30 @@ const { isConnected, supabase } = require('../db/supabase');
 const extractionRouter = require('../routes/extraction');
 const { assessmentYearToFy, claimExtractionQueueJob, processExtractionQueueJob } = require('./extractionQueue');
 const { reconcileClientCase } = require('./reconciliationService');
-const { getNextWorkerPollDelay, getWorkerStartupDelay, isRetryableWorkerError, withWorkerClaimSlot } = require('./workerLoadControl');
+const { isRetryableWorkerError, withWorkerClaimSlot } = require('./workerLoadControl');
 
-const BASE_POLL_INTERVAL_MS = 2_000;
-const MAX_IDLE_POLL_INTERVAL_MS = 30_000;
-let running = false;
 let polling = false;
-let pollTimer = null;
-let startupTimer = null;
-let currentDelayMs = BASE_POLL_INTERVAL_MS;
 let lastPollFailed = false;
+let lastPollRetryable = true;
+let lastLeaseSweepAt = 0;
+const LEASE_SWEEP_INTERVAL_MS = 5 * 60_000;
 
 async function processExtractionQueueJobs() {
   if (!isConnected || !supabase || polling) return 0;
   polling = true;
   lastPollFailed = false;
+  lastPollRetryable = true;
   let processed = 0;
   const workerId = `orvexa-${process.pid}-${crypto.randomUUID()}`;
   try {
+    if (Date.now() - lastLeaseSweepAt >= LEASE_SWEEP_INTERVAL_MS) {
+      const { error: sweepError } = await withWorkerClaimSlot(
+        () => supabase.rpc('sweep_expired_extraction_job_leases', { p_limit: 100 }),
+        'sweep_expired_extraction_job_leases',
+      );
+      if (sweepError) throw sweepError;
+      lastLeaseSweepAt = Date.now();
+    }
     for (let count = 0; count < 2; count += 1) {
       const job = await withWorkerClaimSlot(() => claimExtractionQueueJob(workerId), 'claim_extraction_job');
       if (!job) break;
@@ -45,7 +51,7 @@ async function processExtractionQueueJobs() {
     }
   } catch (error) {
     lastPollFailed = true;
-    if (!isRetryableWorkerError(error)) running = false;
+    lastPollRetryable = isRetryableWorkerError(error);
     console.error('[Extraction Queue] Could not process extraction job:', error.message);
   } finally {
     polling = false;
@@ -53,42 +59,8 @@ async function processExtractionQueueJobs() {
   return processed;
 }
 
-function scheduleNextPoll() {
-  if (!running) return;
-  pollTimer = setTimeout(async () => {
-    const processed = await processExtractionQueueJobs();
-    currentDelayMs = getNextWorkerPollDelay({ processed, failed: lastPollFailed, currentDelayMs, baseDelayMs: BASE_POLL_INTERVAL_MS, maxDelayMs: MAX_IDLE_POLL_INTERVAL_MS });
-    scheduleNextPoll();
-  }, currentDelayMs);
-  pollTimer.unref?.();
-}
-
-function startExtractionQueueWorker() {
-  if (running || pollTimer || !isConnected || !supabase) return;
-  running = true;
-  currentDelayMs = BASE_POLL_INTERVAL_MS;
-  startupTimer = setTimeout(() => {
-    startupTimer = null;
-    if (!running) return;
-    void processExtractionQueueJobs().then((processed) => {
-      currentDelayMs = getNextWorkerPollDelay({ processed, failed: lastPollFailed, currentDelayMs, baseDelayMs: BASE_POLL_INTERVAL_MS, maxDelayMs: MAX_IDLE_POLL_INTERVAL_MS });
-      scheduleNextPoll();
-    });
-  }, getWorkerStartupDelay(BASE_POLL_INTERVAL_MS));
-  startupTimer.unref?.();
-  console.info('[Extraction Queue] Durable extraction worker started.');
-}
-
-function stopExtractionQueueWorker() {
-  running = false;
-  if (startupTimer) clearTimeout(startupTimer);
-  startupTimer = null;
-  if (pollTimer) clearTimeout(pollTimer);
-  pollTimer = null;
-}
-
 module.exports = {
   processExtractionQueueJobs,
-  startExtractionQueueWorker,
-  stopExtractionQueueWorker,
+  didLastPollFail: () => lastPollFailed,
+  canRetryLastPoll: () => lastPollRetryable,
 };

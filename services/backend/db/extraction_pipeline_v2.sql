@@ -165,8 +165,45 @@ CREATE TABLE IF NOT EXISTS public.document_password_secrets (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Keep dead-letter expiry maintenance out of the hot claim RPC. The scheduler
+-- runs this bounded sweep separately at a low frequency.
+CREATE OR REPLACE FUNCTION public.sweep_expired_extraction_job_leases(p_limit INTEGER DEFAULT 100)
+RETURNS INTEGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  updated_count INTEGER;
+BEGIN
+  WITH expired AS (
+    SELECT id
+    FROM public.extraction_jobs
+    WHERE status = 'claimed'
+      AND lock_expires_at < now()
+      AND retry_count + 1 >= max_retries
+    ORDER BY lock_expires_at
+    FOR UPDATE SKIP LOCKED
+    LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 100), 1000))
+  )
+  UPDATE public.extraction_jobs AS job
+  SET status = 'dead_letter',
+      retry_count = job.retry_count + 1,
+      dead_letter_reason = COALESCE(job.dead_letter_reason, 'Worker lease expired after max retries.'),
+      locked_at = NULL,
+      lock_expires_at = NULL,
+      updated_at = now()
+  FROM expired
+  WHERE job.id = expired.id;
+  GET DIAGNOSTICS updated_count = ROW_COUNT;
+  RETURN updated_count;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.sweep_expired_extraction_job_leases(INTEGER) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.sweep_expired_extraction_job_leases(INTEGER) TO service_role;
+
 -- Claim the next available extraction job with lease + fencing token.
--- Expired leases increment retry_count and transition to dead_letter when retries are exhausted.
 CREATE OR REPLACE FUNCTION public.claim_extraction_job(
   p_worker_id TEXT,
   p_lease_seconds INTEGER DEFAULT 120
@@ -181,19 +218,6 @@ DECLARE
   v_was_expired_lease BOOLEAN;
   v_next_retry_count INTEGER;
 BEGIN
-  -- Move any expired-lease jobs that have exhausted retries straight to dead_letter
-  UPDATE public.extraction_jobs
-  SET
-    status = 'dead_letter',
-    retry_count = retry_count + 1,
-    dead_letter_reason = COALESCE(dead_letter_reason, 'Worker lease expired after max retries.'),
-    locked_at = NULL,
-    lock_expires_at = NULL,
-    updated_at = now()
-  WHERE status = 'claimed'
-    AND lock_expires_at < now()
-    AND retry_count + 1 >= max_retries;
-
   SELECT * INTO claimed_job
   FROM public.extraction_jobs
   WHERE (

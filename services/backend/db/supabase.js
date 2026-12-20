@@ -14,6 +14,7 @@
 
 const { createClient } = require('@supabase/supabase-js');
 const logger = require('../lib/logger');
+const { createPostgrestCircuitBreakerFetch } = require('../lib/postgrestCircuitBreaker');
 
 const SUPABASE_URL = String(process.env.SUPABASE_URL || '').trim();
 
@@ -52,10 +53,12 @@ if (!SUPABASE_URL || !isUsableSupabaseKey(SUPABASE_SERVER_KEY) || SUPABASE_URL.i
 
 let supabase = null;
 let isConnected = false;
+const postgrestCircuit = createPostgrestCircuitBreakerFetch();
 
 try {
   if (SUPABASE_URL && isUsableSupabaseKey(SUPABASE_SERVER_KEY) && !SUPABASE_URL.includes('YOUR_PROJECT_ID')) {
     supabase = createClient(SUPABASE_URL, SUPABASE_SERVER_KEY, {
+      global: { fetch: postgrestCircuit.fetch },
       auth: {
         persistSession: false,
         autoRefreshToken: false,

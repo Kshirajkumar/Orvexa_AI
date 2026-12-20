@@ -58,7 +58,10 @@ def _validated_content_length(raw_length: str | None) -> int | None:
 
 def check_readiness() -> dict[str, Any]:
     missing: list[str] = []
-    for mod in ("paddle", "paddleocr", "paddlex", "pypdfium2", "pdfplumber", "docx"):
+    modules = ["pypdfium2", "pdfplumber", "docx"]
+    if os.environ.get("ORVEXA_OCR_ENABLED", "false").lower() == "true":
+        modules.extend(["paddle", "paddleocr", "paddlex"])
+    for mod in modules:
         try:
             __import__(mod)
         except Exception:

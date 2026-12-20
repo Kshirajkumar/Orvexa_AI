@@ -1,5 +1,5 @@
 const { supabase, isConnected } = require('../db/supabase');
-const { getNextWorkerPollDelay, getWorkerStartupDelay, isRetryableWorkerError, withWorkerClaimSlot } = require('./workerLoadControl');
+const { isRetryableWorkerError, withWorkerClaimSlot } = require('./workerLoadControl');
 const {
   escapeHtml,
   getResendConfigurationIssue,
@@ -8,15 +8,10 @@ const {
 } = require('./resend');
 const { decryptVerificationUrl } = require('./websiteEmailVerification');
 
-const POLL_INTERVAL_MS = 30_000;
-const MAX_IDLE_POLL_INTERVAL_MS = 120_000;
 const CLAIM_LIMIT = 10;
-let pollTimer = null;
-let startupTimer = null;
 let polling = false;
-let running = false;
-let currentDelayMs = POLL_INTERVAL_MS;
 let lastPollFailed = false;
+let lastPollRetryable = true;
 
 function renderEmailTemplate(template, variables = {}, html = false) {
   if (typeof template !== 'string') throw new Error('Email template content is missing.');
@@ -128,12 +123,13 @@ async function pollWebsiteEmailOutbox() {
   if (!isConnected || !supabase || polling) return 0;
   polling = true;
   lastPollFailed = false;
+  lastPollRetryable = true;
   try {
     const result = await processWebsiteEmailOutboxBatch();
     return result?.processed || 0;
   } catch (error) {
     lastPollFailed = true;
-    if (!isRetryableWorkerError(error)) running = false;
+    lastPollRetryable = isRetryableWorkerError(error);
     console.error('[Website Email] Could not process outbox jobs:', error.message);
     return 0;
   } finally {
@@ -141,44 +137,10 @@ async function pollWebsiteEmailOutbox() {
   }
 }
 
-function scheduleNextOutboxPoll() {
-  if (!running) return;
-  pollTimer = setTimeout(async () => {
-    const processed = await pollWebsiteEmailOutbox();
-    currentDelayMs = getNextWorkerPollDelay({ processed, failed: lastPollFailed, currentDelayMs, baseDelayMs: POLL_INTERVAL_MS, maxDelayMs: MAX_IDLE_POLL_INTERVAL_MS });
-    scheduleNextOutboxPoll();
-  }, currentDelayMs);
-  pollTimer.unref?.();
-}
-
-function startWebsiteEmailOutboxWorker() {
-  if (running || pollTimer || !isConnected || !supabase) return;
-  running = true;
-  currentDelayMs = POLL_INTERVAL_MS;
-  startupTimer = setTimeout(() => {
-    startupTimer = null;
-    if (!running) return;
-    void pollWebsiteEmailOutbox().then((processed) => {
-      currentDelayMs = getNextWorkerPollDelay({ processed, failed: lastPollFailed, currentDelayMs, baseDelayMs: POLL_INTERVAL_MS, maxDelayMs: MAX_IDLE_POLL_INTERVAL_MS });
-      scheduleNextOutboxPoll();
-    });
-  }, getWorkerStartupDelay(POLL_INTERVAL_MS));
-  startupTimer.unref?.();
-  console.log('[Website Email] Transactional email outbox worker started (adaptive 30s-120s polling).');
-}
-
-function stopWebsiteEmailOutboxWorker() {
-  running = false;
-  if (startupTimer) clearTimeout(startupTimer);
-  startupTimer = null;
-  if (pollTimer) clearTimeout(pollTimer);
-  pollTimer = null;
-}
-
 module.exports = {
+  didLastPollFail: () => lastPollFailed,
+  canRetryLastPoll: () => lastPollRetryable,
   processWebsiteEmailJob,
   processWebsiteEmailOutboxBatch,
   renderEmailTemplate,
-  startWebsiteEmailOutboxWorker,
-  stopWebsiteEmailOutboxWorker
 };

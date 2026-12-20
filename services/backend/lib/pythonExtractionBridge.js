@@ -54,6 +54,7 @@ function buildIsolatedWorkerEnv(pdfPassword) {
   for (const key of [
     'PATH', 'Path', 'SYSTEMROOT', 'SystemRoot', 'TEMP', 'TMP', 'HOME',
     'ORVEXA_CLAMAV_BIN', 'ORVEXA_REQUIRE_MALWARE_SCAN',
+    'ORVEXA_OCR_ENABLED',
     'PADDLE_PDX_CACHE_HOME', 'PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK',
     'ORVEXA_WORKER_CONCURRENCY',
   ]) {
@@ -143,6 +144,14 @@ function getPythonCandidates(explicitBinary) {
   return [...DEFAULT_PYTHON_CANDIDATES];
 }
 
+function getPythonWorkerConfiguration() {
+  const candidates = getPythonCandidates();
+  const configured = candidates.some((candidate) => path.isAbsolute(candidate)
+    ? fs.existsSync(candidate)
+    : candidate === process.env.PYTHON_EXTRACTION_BIN);
+  return { status: configured ? 'configured' : 'unavailable' };
+}
+
 async function checkPythonExtractionWorker({ pythonBin, timeoutMs = 15_000 } = {}) {
   let lastUnavailable = null;
   for (const candidate of getPythonCandidates(pythonBin)) {
@@ -152,7 +161,7 @@ async function checkPythonExtractionWorker({ pythonBin, timeoutMs = 15_000 } = {
       // can take several seconds and hundreds of MiB, starving the API on small
       // instances. The image build performs real imports; this runtime probe
       // checks that every required module is discoverable without loading models.
-      await execFileAsync(candidate, ['-c', "import importlib.util, sys; modules = ('PIL', 'pypdfium2', 'pdfplumber', 'openpyxl', 'paddle', 'paddleocr', 'paddlex', 'docx', 'orvexa_core_rs'); missing = [name for name in modules if importlib.util.find_spec(name) is None]; print(','.join(missing)); sys.exit(1 if missing else 0)"], {
+      await execFileAsync(candidate, ['-c', "import importlib.util, os, sys; modules = ['PIL', 'pypdfium2', 'pdfplumber', 'openpyxl', 'docx', 'orvexa_core_rs']; modules += ['paddle', 'paddleocr', 'paddlex'] if os.environ.get('ORVEXA_OCR_ENABLED', 'false').lower() == 'true' else []; missing = [name for name in modules if importlib.util.find_spec(name) is None]; print(','.join(missing)); sys.exit(1 if missing else 0)"], {
         cwd: WORKER_DIR,
         env: buildIsolatedWorkerEnv(),
         timeout: timeoutMs,
@@ -225,7 +234,11 @@ async function ensureWarmWorkerDaemon(pythonBin) {
   });
   const child = spawn(candidate, ['-m', 'extraction_worker.server', '--host', '127.0.0.1', '--port', '0'], {
     cwd: WORKER_DIR,
-    env: { ...buildIsolatedWorkerEnv(), ORVEXA_WORKER_TOKEN: token, ORVEXA_PRELOAD_PADDLE: 'true' },
+    env: {
+      ...buildIsolatedWorkerEnv(),
+      ORVEXA_WORKER_TOKEN: token,
+      ORVEXA_PRELOAD_PADDLE: process.env.ORVEXA_OCR_ENABLED === 'true' ? 'true' : 'false',
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
@@ -573,6 +586,7 @@ module.exports = {
   normalizeWorkerExecutionError,
   resolvePythonBinary,
   getPythonCandidates,
+  getPythonWorkerConfiguration,
   checkPythonExtractionWorker,
   stopWarmWorkerDaemon,
   withWarmDaemonLock,

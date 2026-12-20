@@ -174,6 +174,7 @@ export function WhatsAppPage() {
   const [telegramPreviews, setTelegramPreviews] = useState<Record<string, TelegramPreview>>({});
   /** Total unread messages across all clients */
   const [totalUnreadAcrossClients, setTotalUnreadAcrossClients] = useState(0);
+  const [unreadRefreshFailed, setUnreadRefreshFailed] = useState(false);
   /** WhatsApp status state */
   const [whatsAppReady, setWhatsAppReady] = useState(false);
   const [whatsAppLoading, setWhatsAppLoading] = useState(false);
@@ -295,7 +296,9 @@ export function WhatsAppPage() {
       const summary = await fetchTelegramUnread();
       setUnreadCounts(summary.counts || {});
       setTotalUnreadAcrossClients(summary.total || 0);
+      setUnreadRefreshFailed(false);
     } catch (error) {
+      setUnreadRefreshFailed(true);
       console.warn('Failed to refresh unread Telegram counts', error);
     }
   }, []);
@@ -334,8 +337,17 @@ export function WhatsAppPage() {
 
   useEffect(() => {
     if (s.ui.wa.tab !== 'reminders') return undefined;
-    const timer = window.setInterval(() => void loadTelegramSchedules(), 30_000);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadTelegramSchedules();
+    }, 30_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void loadTelegramSchedules();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [s.ui.wa.tab, loadTelegramSchedules]);
 
   useEffect(() => {
@@ -382,10 +394,17 @@ export function WhatsAppPage() {
       }
     };
     void load();
-    const timer = window.setInterval(() => void load(), 15000);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void load();
+    }, 15_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void load();
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       active = false;
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [channel, clientIds]);
 
@@ -442,10 +461,17 @@ export function WhatsAppPage() {
       }
     };
     void loadStatus();
-    const timer = window.setInterval(() => void loadStatus(), 60_000);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadStatus();
+    }, 60_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void loadStatus();
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       active = false;
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [channel, telegramStatusRetry]);
 
@@ -1208,6 +1234,7 @@ export function WhatsAppPage() {
           isTelegramConversationLoading={isTelegramConversationLoading}
           isTelegramLinkedForCurrentClient={isTelegramLinkedForCurrentClient}
           totalUnreadAcrossClients={totalUnreadAcrossClients}
+          unreadRefreshFailed={unreadRefreshFailed}
           telegramConnecting={telegramConnecting}
           onConnectTelegram={() => void connectTelegram()}
           isRefreshing={isRefreshing}

@@ -17,6 +17,7 @@ ENV NODE_ENV=production \
     PYTHON_EXTRACTION_BIN=/opt/venv/bin/python \
     EXTRACTION_WARM_DAEMON=true \
     PADDLE_PDX_CACHE_HOME=/opt/orvexa-paddle-models \
+    ORVEXA_OCR_ENABLED=false \
     PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True \
     PATH="/opt/venv/bin:${PATH}"
 

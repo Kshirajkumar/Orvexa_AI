@@ -40,7 +40,9 @@ const { captureWhatsAppWebhookBody } = require('./lib/whatsappWebhookSecurity');
 const { getRequestAttribution } = require('./lib/requestAttribution');
 const { corsOptions } = require('./lib/corsPolicy');
 const logger = require('./lib/logger');
-const { checkPythonExtractionWorker, stopWarmWorkerDaemon } = require('./lib/pythonExtractionBridge');
+const { createDefaultBackgroundWorkerScheduler } = require('./lib/backgroundWorkerScheduler');
+const { createHttpMetrics } = require('./lib/httpMetrics');
+const { checkPythonExtractionWorker, getPythonWorkerConfiguration, stopWarmWorkerDaemon } = require('./lib/pythonExtractionBridge');
 const { checkExtractionReadiness, createReadinessCache } = require('./lib/extractionReadiness');
 const { getStorageBucket } = require('./lib/documentStorage');
 const {
@@ -61,11 +63,10 @@ const initialExtractionReadiness = {
   },
 };
 const extractionReadinessCache = createReadinessCache(async () => {
-  const extractionWorker = await checkPythonExtractionWorker();
   return checkExtractionReadiness({
     supabase,
     isConnected,
-    workerReady: extractionWorker.status === 'ready',
+    workerReady: getPythonWorkerConfiguration().status === 'configured',
     bucketName: getStorageBucket(),
     queueEnabled: process.env.EXTRACTION_ASYNC_ENABLED === 'true',
     requireMalwareScan: process.env.ORVEXA_REQUIRE_MALWARE_SCAN === 'true',
@@ -75,6 +76,8 @@ const extractionReadinessCache = createReadinessCache(async () => {
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+const httpMetrics = createHttpMetrics();
+let backgroundWorkerScheduler = null;
 const DEFAULT_BODY_LIMIT = '1mb';
 
 // ─── Middleware ────────────────────────────────────────────────
@@ -118,6 +121,7 @@ app.use((req, res, next) => {
       requestId,
       ...attribution
     });
+    httpMetrics.record({ path: requestPath, status: res.statusCode, durationMs: Date.now() - startedAt });
   });
   next();
 });
@@ -330,12 +334,8 @@ const server = app.listen(PORT, () => {
     logger.error('TELEGRAM', 'webhook auto-configuration failed', { error });
   });
   if (process.env.RUN_WORKERS !== 'false') {
-    require('./lib/telegramScheduleWorker').startTelegramScheduleWorker();
-    require('./lib/storageCleanupWorker').startStorageCleanupWorker();
-    require('./lib/websiteEmailOutboxWorker').startWebsiteEmailOutboxWorker();
-    if (process.env.EXTRACTION_ASYNC_ENABLED === 'true') {
-      require('./lib/extractionQueueWorker').startExtractionQueueWorker();
-    }
+    backgroundWorkerScheduler = createDefaultBackgroundWorkerScheduler();
+    backgroundWorkerScheduler.start();
   } else {
     logger.info('SERVER', 'background workers disabled on web process (RUN_WORKERS=false)');
   }
@@ -358,10 +358,7 @@ function shutdown(signal, exitCode = 0) {
   shuttingDown = true;
   logger.info('SERVER', `Received ${signal}; stopping background workers.`);
   stopWorker('keep-alive worker', () => require('./lib/keepAliveWorker').stopKeepAliveWorker?.());
-  stopWorker('Telegram schedule worker', () => require('./lib/telegramScheduleWorker').stopTelegramScheduleWorker());
-  stopWorker('storage cleanup worker', () => require('./lib/storageCleanupWorker').stopStorageCleanupWorker());
-  stopWorker('website email outbox worker', () => require('./lib/websiteEmailOutboxWorker').stopWebsiteEmailOutboxWorker());
-  stopWorker('extraction queue worker', () => require('./lib/extractionQueueWorker').stopExtractionQueueWorker());
+  stopWorker('shared background worker scheduler', () => backgroundWorkerScheduler?.stop());
   stopWorker('warm Python extraction daemon', stopWarmWorkerDaemon);
   server.close((error) => {
     if (error) {

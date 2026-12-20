@@ -52,7 +52,10 @@ test('operational hardening includes shutdown hooks, short ownership cache, and 
   const ownershipSource = fs.readFileSync(path.join(__dirname, '../lib/ownership.js'), 'utf8');
   const dockerSource = fs.readFileSync(path.join(__dirname, '../Dockerfile'), 'utf8');
   assert.match(indexSource, /SIGTERM/);
-  assert.match(indexSource, /stopExtractionQueueWorker/);
+  assert.match(indexSource, /backgroundWorkerScheduler\?\.stop/);
+  assert.match(indexSource, /RUN_WORKERS !== 'false'/);
+  assert.match(indexSource, /startKeepAliveWorker\(\)/);
+  assert.doesNotMatch(indexSource, /start(?:ExtractionQueue|StorageCleanup|TelegramSchedule|WebsiteEmailOutbox)Worker/);
   assert.match(indexSource, /stopWarmWorkerDaemon/);
   assert.match(indexSource, /unhandledRejection/);
   assert.match(indexSource, /uncaughtException/);
@@ -61,6 +64,23 @@ test('operational hardening includes shutdown hooks, short ownership cache, and 
   assert.match(dockerSource, /clamd --foreground=true/);
   assert.match(dockerSource, /ORVEXA_REQUIRE_MALWARE_SCAN=true/);
   assert.match(dockerSource, /ORVEXA_CLAMAV_BIN=\/usr\/bin\/clamscan/);
+});
+
+test('job workers have one scheduler and API-timer policy is enforced in source tests', () => {
+  const workerDirectory = path.join(__dirname, '..', 'lib');
+  const workerFiles = [
+    'extractionQueueWorker.js',
+    'storageCleanupWorker.js',
+    'telegramScheduleWorker.js',
+    'websiteEmailOutboxWorker.js',
+  ];
+  for (const file of workerFiles) {
+    const source = fs.readFileSync(path.join(workerDirectory, file), 'utf8');
+    assert.doesNotMatch(source, /setInterval\s*\(|setTimeout\s*\(/, `${file} must be driven by the shared scheduler`);
+  }
+  const scheduler = fs.readFileSync(path.join(workerDirectory, 'backgroundWorkerScheduler.js'), 'utf8');
+  assert.match(scheduler, /concurrency: 1/);
+  assert.match(scheduler, /Math\.min\(Math\.max\(due\.baseDelayMs, due\.delayMs\) \* 2, due\.maxDelayMs\)/);
 });
 
 test('document JSON limit accepts the maximum 20 MiB file after base64 encoding', () => {

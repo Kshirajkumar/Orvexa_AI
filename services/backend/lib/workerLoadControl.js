@@ -59,11 +59,13 @@ function createWorkerLoadControl({ concurrency = readClaimConcurrency(), random 
   function isRetryableWorkerError(error) {
     const status = Number(error?.status || error?.statusCode);
     const code = String(error?.code || '').toUpperCase();
-    if ([400, 401, 403, 404, 409, 422].includes(status)) return false;
-    if (/^PGRST(?:0(?:00|01)|002|003|X00)$/.test(code)) return true;
-    if (/^PGRST\d{3}$/.test(code)) return false;
-    if (/^(?:22|23|28|42)\w{3}$/.test(code) || code === '42501') return false;
-    return true;
+    if (status === 503 || status === 504) return true;
+    if (status >= 400 && status < 500) return false;
+    if (/^PGRST00[23]$/.test(code)) return true;
+    if (/^PGRST\d{3}$/.test(code) || /^(?:22|23|28|42)\w{3}$/.test(code) || code === '42501') return false;
+    return ['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EHOSTUNREACH', 'EAI_AGAIN', 'ABORT_ERR', 'POSTGREST_CIRCUIT_OPEN'].includes(code)
+      || error?.name === 'AbortError'
+      || error instanceof TypeError;
   }
 
   return { withClaimSlot, startupDelay, nextPollDelay, isRetryableWorkerError };

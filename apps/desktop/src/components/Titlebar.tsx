@@ -172,8 +172,18 @@ export function Titlebar() {
       }
     }
     void loadNotifications();
-    const timer = window.setInterval(() => void loadNotifications(), 15000);
-    return () => { cancelled = true; window.clearInterval(timer); };
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadNotifications();
+    }, 15_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void loadNotifications();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [s.currentUser?.id]);
 
   useEffect(() => {

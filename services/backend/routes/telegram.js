@@ -766,27 +766,17 @@ router.get('/search', requireAuth, async (req, res) => {
 router.get('/unread', requireAuth, async (req, res) => {
   try {
     if (!isConnected) return res.json({ success: true, counts: {}, total: 0 });
-    const { data: clients, error: clientError } = await supabase
-      .from('clients')
-      .select('id')
-      .eq('user_id', req.user.id);
-    if (clientError) throw clientError;
-    const clientIds = (clients || []).map((c) => c.id);
-    if (!clientIds.length) return res.json({ success: true, counts: {}, total: 0 });
-
-    const { data: unreadRows, error } = await supabase
-      .from('telegram_messages')
-      .select('client_id')
-      .in('client_id', clientIds)
-      .eq('direction', 'inbound')
-      .eq('is_read', false);
+    const { data: unreadRows, error } = await supabase.rpc('get_telegram_unread_counts', {
+      p_user_id: req.user.id,
+    });
     if (error) throw error;
 
     const counts = {};
     let total = 0;
-    (unreadRows || []).forEach((r) => {
-      counts[r.client_id] = (counts[r.client_id] || 0) + 1;
-      total += 1;
+    (unreadRows || []).forEach((row) => {
+      const count = Number(row.unread_count) || 0;
+      counts[row.client_id] = count;
+      total += count;
     });
 
     return res.json({ success: true, counts, total });

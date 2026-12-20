@@ -116,7 +116,7 @@ function storeApiReadResponse(key: string, response: Response, body: string, ttl
 
 function shouldRetryApiRequest(method: string, status?: number) {
   const replaySafe = ['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase());
-  return replaySafe && (status === undefined || status === 502 || status === 503 || status === 504);
+  return replaySafe && (status === undefined || status === 503 || status === 504);
 }
 
 const inFlightGetRequests = new Map<string, Promise<Response>>();
@@ -133,7 +133,9 @@ async function executeApiRequestWithRetries(request: Request, replaySafe: boolea
     }
 
     if (attempt < primaryAttempts - 1) {
-      await delayApiRetry(API_PRIMARY_RETRY_DELAYS_MS[attempt], request.signal);
+      const baseDelayMs = API_PRIMARY_RETRY_DELAYS_MS[attempt];
+      const jitteredDelayMs = Math.min(2_500, Math.round(baseDelayMs * (0.8 + Math.random() * 0.4)));
+      await delayApiRetry(jitteredDelayMs, request.signal);
     }
   }
 

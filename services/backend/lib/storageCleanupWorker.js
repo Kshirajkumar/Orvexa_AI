@@ -1,23 +1,18 @@
 const { supabase, isConnected } = require('../db/supabase');
 const { isOwnedDocumentObject } = require('./documentStorage');
-const { getNextWorkerPollDelay, getWorkerStartupDelay, isRetryableWorkerError, withWorkerClaimSlot } = require('./workerLoadControl');
+const { isRetryableWorkerError, withWorkerClaimSlot } = require('./workerLoadControl');
 
-const POLL_INTERVAL_MS = 15_000;
 const STORAGE_PAGE_SIZE = 100;
 const STORAGE_REMOVE_BATCH_SIZE = 100;
-const BASE_POLL_INTERVAL_MS = 15_000;
-const MAX_IDLE_POLL_INTERVAL_MS = 60_000;
-let pollTimer = null;
-let startupTimer = null;
 let polling = false;
-let running = false;
-let currentDelayMs = BASE_POLL_INTERVAL_MS;
 let lastPollFailed = false;
+let lastPollRetryable = true;
 
 async function processStorageCleanupJobs() {
   if (!isConnected || !supabase || polling) return 0;
   polling = true;
   lastPollFailed = false;
+  lastPollRetryable = true;
   let processedCount = 0;
   try {
     for (let processed = 0; processed < 10; processed += 1) {
@@ -30,46 +25,12 @@ async function processStorageCleanupJobs() {
     }
   } catch (error) {
     lastPollFailed = true;
-    if (!isRetryableWorkerError(error)) running = false;
+    lastPollRetryable = isRetryableWorkerError(error);
     console.error('[Storage Cleanup] Could not claim cleanup jobs:', error.message);
   } finally {
     polling = false;
   }
   return processedCount;
-}
-
-function scheduleNextCleanupPoll() {
-  if (!running) return;
-  pollTimer = setTimeout(async () => {
-    const processed = await processStorageCleanupJobs();
-    currentDelayMs = getNextWorkerPollDelay({ processed, failed: lastPollFailed, currentDelayMs, baseDelayMs: BASE_POLL_INTERVAL_MS, maxDelayMs: MAX_IDLE_POLL_INTERVAL_MS });
-    scheduleNextCleanupPoll();
-  }, currentDelayMs);
-  pollTimer.unref?.();
-}
-
-function startStorageCleanupWorker() {
-  if (running || pollTimer || !isConnected || !supabase) return;
-  running = true;
-  currentDelayMs = BASE_POLL_INTERVAL_MS;
-  startupTimer = setTimeout(() => {
-    startupTimer = null;
-    if (!running) return;
-    void processStorageCleanupJobs().then((processed) => {
-      currentDelayMs = getNextWorkerPollDelay({ processed, failed: lastPollFailed, currentDelayMs, baseDelayMs: BASE_POLL_INTERVAL_MS, maxDelayMs: MAX_IDLE_POLL_INTERVAL_MS });
-      scheduleNextCleanupPoll();
-    });
-  }, getWorkerStartupDelay(BASE_POLL_INTERVAL_MS));
-  startupTimer.unref?.();
-  console.log('[Storage Cleanup] Durable cleanup worker started (adaptive 15s-60s polling).');
-}
-
-function stopStorageCleanupWorker() {
-  running = false;
-  if (startupTimer) clearTimeout(startupTimer);
-  startupTimer = null;
-  if (pollTimer) clearTimeout(pollTimer);
-  pollTimer = null;
 }
 
 async function collectStorageObjects(storage, bucket, folder, objects, visited) {
@@ -204,7 +165,7 @@ module.exports = {
   collectStorageObjects,
   processStorageCleanupJob,
   processStorageCleanupJobs,
+  didLastPollFail: () => lastPollFailed,
+  canRetryLastPoll: () => lastPollRetryable,
   removeJobObjects,
-  startStorageCleanupWorker,
-  stopStorageCleanupWorker
 };

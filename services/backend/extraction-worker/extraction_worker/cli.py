@@ -249,6 +249,25 @@ def run_extraction(
         records = pdf_records
         pipeline_state = "EXTRACTED"
     elif classification.route_tier == "tier2_ocr":
+        if os.environ.get("ORVEXA_OCR_ENABLED", "false").strip().lower() != "true":
+            return {
+                "pipeline_version": PIPELINE_VERSION,
+                "doc_id": doc_id,
+                "client_id": client_id,
+                "firm_id": firm_id,
+                "fy": fy,
+                "ay": ay,
+                "mime": mime,
+                "doc_type": classification.doc_type,
+                "pipeline_state": "FAILED",
+                "classification": asdict(classification),
+                "error": {
+                    "code": "OCR_DISABLED_ON_CURRENT_WORKER",
+                    "message": "Scanned documents require an OCR-enabled extraction worker. This worker is configured for lower-resource document types.",
+                    "retryable": False,
+                },
+                "records": [],
+            }
         records, ocr_text = extract_ocr(
             data,
             mime=mime,

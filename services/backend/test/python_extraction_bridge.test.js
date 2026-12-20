@@ -75,23 +75,27 @@ test('buildIsolatedWorkerEnv strips Supabase, database, and AI secrets', () => {
   }
 });
 
-test('buildIsolatedWorkerEnv forwards PaddleOCR cache/offline env and unbuffered Python logs', () => {
+test('buildIsolatedWorkerEnv forwards OCR capacity and PaddleOCR cache/offline env', () => {
   const prevCache = process.env.PADDLE_PDX_CACHE_HOME;
   const prevCheck = process.env.PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK;
   const prevConcurrency = process.env.ORVEXA_WORKER_CONCURRENCY;
+  const prevOcrEnabled = process.env.ORVEXA_OCR_ENABLED;
   process.env.PADDLE_PDX_CACHE_HOME = '/opt/orvexa-paddle-models';
   process.env.PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK = 'True';
   process.env.ORVEXA_WORKER_CONCURRENCY = '2';
+  process.env.ORVEXA_OCR_ENABLED = 'false';
   try {
     const env = buildIsolatedWorkerEnv();
     assert.equal(env.PADDLE_PDX_CACHE_HOME, '/opt/orvexa-paddle-models');
     assert.equal(env.PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK, 'True');
     assert.equal(env.ORVEXA_WORKER_CONCURRENCY, '2');
+    assert.equal(env.ORVEXA_OCR_ENABLED, 'false');
     assert.equal(env.PYTHONUNBUFFERED, '1');
   } finally {
     if (prevCache === undefined) delete process.env.PADDLE_PDX_CACHE_HOME; else process.env.PADDLE_PDX_CACHE_HOME = prevCache;
     if (prevCheck === undefined) delete process.env.PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK; else process.env.PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK = prevCheck;
     if (prevConcurrency === undefined) delete process.env.ORVEXA_WORKER_CONCURRENCY; else process.env.ORVEXA_WORKER_CONCURRENCY = prevConcurrency;
+    if (prevOcrEnabled === undefined) delete process.env.ORVEXA_OCR_ENABLED; else process.env.ORVEXA_OCR_ENABLED = prevOcrEnabled;
   }
 });
 
