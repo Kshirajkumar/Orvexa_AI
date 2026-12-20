@@ -340,8 +340,17 @@ export function WhatsAppPage() {
 
   useEffect(() => {
     void loadUnreadCounts();
-    const timer = window.setInterval(() => void loadUnreadCounts(), 5000);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadUnreadCounts();
+    }, 15_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void loadUnreadCounts();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [loadUnreadCounts]);
 
   useEffect(() => {
@@ -488,7 +497,19 @@ export function WhatsAppPage() {
       }
       finally { loadingConversation = false; }
     };
-    void load(); const timer = window.setInterval(() => void load(), 4000); return () => { active = false; window.clearInterval(timer); };
+    void load();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void load();
+    }, 15_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void load();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [channel, c?.id, telegramRetry]);
 
   useEffect(() => {

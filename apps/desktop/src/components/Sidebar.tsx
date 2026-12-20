@@ -45,13 +45,18 @@ export function Sidebar() {
       }
     }
     void loadUnread();
-    const timer = window.setInterval(loadUnread, 10000);
     const onUpdated = () => void loadUnread();
+    const onFocus = () => {
+      if (document.visibilityState === 'visible') void loadUnread();
+    };
     window.addEventListener('taxflow:unread-updated', onUpdated);
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
     return () => {
       active = false;
-      window.clearInterval(timer);
       window.removeEventListener('taxflow:unread-updated', onUpdated);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
     };
   }, []);
 

@@ -103,7 +103,8 @@ test('LRU cache enforces PORTAL_ACCESS_CACHE_LIMIT', () => {
   assert.ok(getCachedPortalAccess(`client-${PORTAL_ACCESS_CACHE_LIMIT + 4}`));
 });
 
-test('CORS policy allows If-None-Match and exposes ETag', () => {
+test('CORS policy allows conditional requests and exposes ETag and request correlation IDs', () => {
   assert.ok(corsOptions.allowedHeaders.includes('If-None-Match'));
   assert.ok(corsOptions.exposedHeaders.includes('ETag'));
+  assert.ok(corsOptions.exposedHeaders.includes('X-Request-Id'));
 });

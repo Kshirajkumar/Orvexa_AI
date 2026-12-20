@@ -71,7 +71,7 @@ const extractionReadinessCache = createReadinessCache(async () => {
     requireMalwareScan: process.env.ORVEXA_REQUIRE_MALWARE_SCAN === 'true',
     clamAvBin: process.env.ORVEXA_CLAMAV_BIN || '',
   });
-}, { intervalMs: 30_000, initialResult: initialExtractionReadiness });
+}, { intervalMs: 60_000, initialResult: initialExtractionReadiness });
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -105,6 +105,9 @@ app.use(express.urlencoded({ extended: false, limit: '100kb' }));
 // Request logger
 app.use((req, res, next) => {
   const startedAt = Date.now();
+  const requestId = crypto.randomUUID();
+  req.requestId = requestId;
+  res.setHeader('x-request-id', requestId);
   const requestPath = (req.originalUrl || req.url || req.path || '/').split('?')[0];
   const attribution = getRequestAttribution(req);
   res.on('finish', () => {
@@ -112,6 +115,7 @@ app.use((req, res, next) => {
     logger[level]('HTTP', `${req.method} ${requestPath}`, {
       status: res.statusCode,
       durationMs: Date.now() - startedAt,
+      requestId,
       ...attribution
     });
   });

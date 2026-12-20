@@ -45,7 +45,7 @@ const corsOptions = {
     'X-Assessment-Year',
     'X-Client-Application'
   ],
-  exposedHeaders: ['ETag']
+  exposedHeaders: ['ETag', 'X-Request-Id']
 };
 
 module.exports = { corsOptions, isAllowedCorsOrigin };
