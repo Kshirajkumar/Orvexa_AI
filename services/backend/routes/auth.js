@@ -22,6 +22,7 @@ const { ACCOUNT_ROLE, getAccountRole, isClientAccount } = require('../lib/accoun
 const { requireAuth, invalidateAuthTokenCache } = require('../middleware/requireAuth');
 const { deleteAccountStorage, deleteAccountVaultSecrets, purgeAccountCompletely } = require('../lib/accountDeletion');
 const { isResendConfigured, getResendConfigurationIssue, sendEmailVerificationCode } = require('../lib/resend');
+const logger = require('../lib/logger');
 const ALLOWED_PRACTICE_TYPES = new Set(['Chartered Accountant (CA)', 'Individual']);
 const ACCOUNT_DELETE_CONFIRMATION = 'DELETE MY ACCOUNT';
 const ACCOUNT_DELETE_CHALLENGE_LIFETIME_SECONDS = 5 * 60;
@@ -566,12 +567,26 @@ router.post('/forgot-password', async (req, res) => {
   const resetRedirectTo = String(
     process.env.PASSWORD_RESET_REDIRECT_URL || 'https://www.getorvexa.in/reset-password'
   ).trim();
-  const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
-    redirectTo: resetRedirectTo
-  });
+  let resetError = null;
+  try {
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
+      redirectTo: resetRedirectTo
+    });
+    resetError = error;
+  } catch (error) {
+    resetError = error;
+  }
 
-  if (error) {
-    console.warn('[AUTH] Password reset error:', error.message);
+  if (resetError) {
+    const errorCode = typeof resetError.code === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(resetError.code)
+      ? resetError.code
+      : undefined;
+    logger.warn('AUTH', 'password reset provider error', {
+      errorCode,
+      httpStatus: Number.isInteger(resetError.status) ? resetError.status : undefined,
+      errorKind: resetError instanceof Error ? resetError.name : 'provider_error',
+      messageAvailable: typeof resetError.message === 'string' && resetError.message.trim().length > 0
+    });
   }
 
   // Always return success to avoid user enumeration
