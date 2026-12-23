@@ -742,12 +742,15 @@ export async function apiUpdateProfile(data: {
   practiceType?: string;
   membershipNo?: string;
 }): Promise<AuthResponse> {
-  const res = await fetch(`${API_BASE_URL}/auth/profile`, {
-    method: 'PATCH',
-    headers: authHeaders(),
-    body: JSON.stringify(data)
-  });
-  return res.json();
+  return authRequest<AuthResponse>(
+    `${API_BASE_URL}/auth/profile`,
+    {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: JSON.stringify(data),
+    },
+    true,
+  );
 }
 
 export async function apiCompleteOnboarding(): Promise<{ success: boolean; message?: string }> {
@@ -1308,14 +1311,31 @@ export async function deleteCloudDocument(documentId: string): Promise<StorageCl
 
 // ─── Documents API ─────────────────────────────────────────────
 
+async function fetchListPages<T>(url: string, init: RequestInit, errorMessage: string): Promise<T[]> {
+  const items: T[] = [];
+  let offset = 0;
+  for (;;) {
+    const pageUrl = new URL(url);
+    pageUrl.searchParams.set('limit', '200');
+    pageUrl.searchParams.set('offset', String(offset));
+    const res = await fetch(pageUrl.toString(), init);
+    const json = await res.json();
+    if (!res.ok || json.success === false) throw new Error(json.message || `${errorMessage} (HTTP ${res.status}).`);
+    if (!Array.isArray(json.data)) throw new Error(errorMessage);
+    items.push(...json.data);
+    const nextOffset = json.pagination?.nextOffset;
+    // Older servers and demo responses return the complete list without pagination.
+    if (nextOffset == null) return items;
+    if (!Number.isSafeInteger(nextOffset) || nextOffset <= offset) throw new Error('Invalid list pagination.');
+    offset = nextOffset;
+  }
+}
+
 export async function fetchDocuments(clientId?: string, options: { forceRefresh?: boolean } = {}): Promise<DocumentItem[]> {
   try {
     const url = clientId ? `${API_BASE_URL}/documents?clientId=${clientId}` : `${API_BASE_URL}/documents`;
     const headers = authHeaders();
-    const res = await fetch(url, { headers, cache: options.forceRefresh ? 'reload' : 'default' });
-    const json = await res.json();
-    if (!res.ok || json.success === false) throw new Error(json.message || `Could not load documents (HTTP ${res.status}).`);
-    return json.data || [];
+    return await fetchListPages<DocumentItem>(url, { headers, cache: options.forceRefresh ? 'reload' : 'default' }, 'Could not load documents');
   } catch (err) {
     if (options.forceRefresh) throw err;
     console.warn('Failed to fetch documents', err);
@@ -1324,12 +1344,9 @@ export async function fetchDocuments(clientId?: string, options: { forceRefresh?
 }
 
 export async function fetchClientDocuments(clientId: string, signal?: AbortSignal, options: { forceRefresh?: boolean } = {}): Promise<DocumentItem[]> {
-  const headers = authHeaders();
-  const res = await fetch(`${API_BASE_URL}/documents?clientId=${encodeURIComponent(clientId)}`, { headers, signal, cache: options.forceRefresh ? 'reload' : 'default' });
-  let json: any;
-  try { json = await res.json(); } catch { throw new Error(`The client document list returned an invalid response (HTTP ${res.status}).`); }
-  if (!res.ok || !json.success) throw new Error(json.message || `Could not load this client's files (HTTP ${res.status}).`);
-  return Array.isArray(json.data) ? json.data : [];
+  return fetchListPages<DocumentItem>(`${API_BASE_URL}/documents?clientId=${encodeURIComponent(clientId)}`, {
+    headers: authHeaders(), signal, cache: options.forceRefresh ? 'reload' : 'default'
+  }, 'Could not load this client’s files');
 }
 
 export interface DocumentUploadResponse {
@@ -1973,7 +1990,9 @@ export async function deleteTelegramMessage(
 
 export interface TelegramUnreadSummary {
   counts: Record<string, number>;
-  total: number;
+  total: number | null;
+  available?: boolean;
+  degraded?: boolean;
 }
 
 export interface TelegramPreview {
@@ -1987,7 +2006,12 @@ export interface TelegramPreview {
 export async function fetchTelegramUnread(): Promise<TelegramUnreadSummary> {
   const { response: res, json } = await fetchTelegramJson(`${API_BASE_URL}/telegram/unread`, { headers: authHeaders() }, 10000, 'Telegram unread summary');
   if (!res.ok || !json.success) throw new Error(json.message || `Unable to load Telegram unread counts (HTTP ${res.status}).`);
-  return { counts: json.counts || {}, total: Number(json.total) || 0 };
+  return {
+    counts: json.counts && typeof json.counts === 'object' ? json.counts : {},
+    total: typeof json.total === 'number' ? json.total : null,
+    available: json.available !== false,
+    degraded: Boolean(json.degraded),
+  };
 }
 
 export async function fetchTelegramPreviews(): Promise<Record<string, TelegramPreview>> {
@@ -2005,10 +2029,9 @@ export async function markTelegramClientRead(clientId: string): Promise<void> {
 
 export async function fetchComplianceTasks(options: { forceRefresh?: boolean } = {}): Promise<ComplianceTask[]> {
   try {
-    const res = await fetch(`${API_BASE_URL}/deadlines`, { headers: authHeaders(), cache: options.forceRefresh ? 'reload' : 'default' });
-    const json = await res.json();
-    if (!res.ok || json.success === false) throw new Error(json.message || `Could not load deadlines (HTTP ${res.status}).`);
-    return json.data || [];
+    return await fetchListPages<ComplianceTask>(`${API_BASE_URL}/deadlines`, {
+      headers: authHeaders(), cache: options.forceRefresh ? 'reload' : 'default'
+    }, 'Could not load deadlines');
   } catch (err) {
     if (options.forceRefresh) throw err;
     console.warn('Failed to fetch compliance tasks', err);

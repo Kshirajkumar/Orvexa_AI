@@ -32,16 +32,15 @@ test('WhatsApp messages returns empty list for user with no clients and 503 when
       };
     }
     if (table === 'whatsapp_messages') {
-      return {
-        select: () => ({
-          in: () => ({
-            order: async () => ({
-              data: null,
-              error: { code: 'PGRST205', message: "Could not find the table 'public.whatsapp_messages' in the schema cache" },
-            }),
-          }),
+      const query = {
+        in() { return this; },
+        order() { return this; },
+        limit: async () => ({
+          data: null,
+          error: { code: 'PGRST205', message: "Could not find the table 'public.whatsapp_messages' in the schema cache" },
         }),
       };
+      return { select: () => query };
     }
     throw new Error(`Unexpected table ${table}`);
   };

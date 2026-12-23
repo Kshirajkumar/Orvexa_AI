@@ -8,8 +8,6 @@ const { isRetryableWorkerError, withWorkerClaimSlot } = require('./workerLoadCon
 let polling = false;
 let lastPollFailed = false;
 let lastPollRetryable = true;
-let lastLeaseSweepAt = 0;
-const LEASE_SWEEP_INTERVAL_MS = 5 * 60_000;
 
 async function processExtractionQueueJobs() {
   if (!isConnected || !supabase || polling) return 0;
@@ -19,14 +17,6 @@ async function processExtractionQueueJobs() {
   let processed = 0;
   const workerId = `orvexa-${process.pid}-${crypto.randomUUID()}`;
   try {
-    if (Date.now() - lastLeaseSweepAt >= LEASE_SWEEP_INTERVAL_MS) {
-      const { error: sweepError } = await withWorkerClaimSlot(
-        () => supabase.rpc('sweep_expired_extraction_job_leases', { p_limit: 100 }),
-        'sweep_expired_extraction_job_leases',
-      );
-      if (sweepError) throw sweepError;
-      lastLeaseSweepAt = Date.now();
-    }
     for (let count = 0; count < 2; count += 1) {
       const job = await withWorkerClaimSlot(() => claimExtractionQueueJob(workerId), 'claim_extraction_job');
       if (!job) break;

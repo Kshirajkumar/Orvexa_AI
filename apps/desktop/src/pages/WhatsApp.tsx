@@ -12,7 +12,6 @@ import {
   fetchTelegramMessages,
   fetchTelegramStatus,
   sendTelegramMessage,
-  fetchTelegramUnread,
   fetchTelegramPreviews,
   markTelegramClientRead,
   fetchWhatsAppStatus,
@@ -36,6 +35,7 @@ import {
   type SupportedCountryTimezone,
   type TelegramMessageSchedule,
 } from '../lib/api';
+import { refreshTelegramUnread, useTelegramUnread } from '../lib/telegramUnreadStore';
 import { useAppState, useDispatch } from '../state/store';
 import { nextMsgId } from '../lib/messageIds';
 import { until, vnow } from '../lib/format';
@@ -169,12 +169,12 @@ export function WhatsAppPage() {
   const [portalActionLoading, setPortalActionLoading] = useState(false);
   const [portalActionMessage, setPortalActionMessage] = useState('');
   const [portalActionError, setPortalActionError] = useState('');
-  /** Unread counts mapped by client_id */
-  const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
+  const unread = useTelegramUnread(s.currentUser?.id);
+  const unreadCounts = unread.counts;
   const [telegramPreviews, setTelegramPreviews] = useState<Record<string, TelegramPreview>>({});
   /** Total unread messages across all clients */
-  const [totalUnreadAcrossClients, setTotalUnreadAcrossClients] = useState(0);
-  const [unreadRefreshFailed, setUnreadRefreshFailed] = useState(false);
+  const totalUnreadAcrossClients = unread.total;
+  const unreadRefreshFailed = unread.degraded;
   /** WhatsApp status state */
   const [whatsAppReady, setWhatsAppReady] = useState(false);
   const [whatsAppLoading, setWhatsAppLoading] = useState(false);
@@ -291,17 +291,7 @@ export function WhatsAppPage() {
     });
   }
 
-  const loadUnreadCounts = useCallback(async () => {
-    try {
-      const summary = await fetchTelegramUnread();
-      setUnreadCounts(summary.counts || {});
-      setTotalUnreadAcrossClients(summary.total || 0);
-      setUnreadRefreshFailed(false);
-    } catch (error) {
-      setUnreadRefreshFailed(true);
-      console.warn('Failed to refresh unread Telegram counts', error);
-    }
-  }, []);
+  const loadUnreadCounts = useCallback(() => refreshTelegramUnread(), []);
 
   useEffect(() => {
     let active = true;
@@ -351,31 +341,10 @@ export function WhatsAppPage() {
   }, [s.ui.wa.tab, loadTelegramSchedules]);
 
   useEffect(() => {
-    void loadUnreadCounts();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void loadUnreadCounts();
-    }, 15_000);
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') void loadUnreadCounts();
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVisible);
-    };
-  }, [loadUnreadCounts]);
-
-  useEffect(() => {
     if (channel === 'telegram' && c?.id && unreadCounts[c.id]) {
       void markTelegramClientRead(c.id).then(() => {
-        setUnreadCounts((prev) => {
-          if (!prev[c.id]) return prev;
-          const next = { ...prev, [c.id]: 0 };
-          const total = Object.values(next).reduce((a, b) => a + b, 0);
-          setTotalUnreadAcrossClients(total);
-          return next;
-        });
         window.dispatchEvent(new CustomEvent('taxflow:unread-updated'));
+        window.dispatchEvent(new Event('taxflow:telegram-changed'));
       }).catch((error) => {
         console.warn('Failed to mark Telegram messages as read', error);
       });
@@ -396,15 +365,17 @@ export function WhatsAppPage() {
     void load();
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void load();
-    }, 15_000);
+    }, 60_000);
     const onVisible = () => {
       if (document.visibilityState === 'visible') void load();
     };
     document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('taxflow:telegram-changed', load);
     return () => {
       active = false;
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('taxflow:telegram-changed', load);
     };
   }, [channel, clientIds]);
 
@@ -526,15 +497,17 @@ export function WhatsAppPage() {
     void load();
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void load();
-    }, 15_000);
+    }, 60_000);
     const onVisible = () => {
       if (document.visibilityState === 'visible') void load();
     };
     document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('taxflow:telegram-changed', load);
     return () => {
       active = false;
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('taxflow:telegram-changed', load);
     };
   }, [channel, c?.id, telegramRetry]);
 
@@ -810,6 +783,7 @@ export function WhatsAppPage() {
     scrollThreadToLatest();
     try {
       const sentMessage = await sendTelegramMessage(targetClientId, text, requestId);
+      window.dispatchEvent(new Event('taxflow:telegram-changed'));
       setTelegramMessages((current) => mergeTelegramMessages([sentMessage], current, targetClientId));
       try {
         setTelegramPreviews(await fetchTelegramPreviews());

@@ -11,6 +11,20 @@ const {
   processExtractionQueueJob,
 } = require('../lib/extractionQueue');
 
+test('claim and completion SQL retain the attempt fence and record the claiming worker', () => {
+  const claimSql = fs.readFileSync(path.join(__dirname, '../db/extraction_claim_hot_path.sql'), 'utf8');
+  const queueSql = fs.readFileSync(path.join(__dirname, '../db/extraction_pipeline_v2.sql'), 'utf8');
+  assert.match(claimSql, /FOR UPDATE SKIP LOCKED/i);
+  assert.match(claimSql, /attempt_id\s*=\s*claimed_job\.attempt_id\s*\+\s*1/i);
+  assert.match(claimSql, /worker_id\s*=\s*p_worker_id/i);
+  for (const name of ['complete_extraction_job', 'renew_extraction_job']) {
+    const body = queueSql.match(new RegExp(`CREATE OR REPLACE FUNCTION public\\.${name}\\([\\s\\S]*?AS \\$\\$([\\s\\S]*?)\\$\\$;`, 'i'))?.[1];
+    assert.ok(body, `${name} definition missing`);
+    assert.match(body, /attempt_id\s*=\s*p_attempt_id/i);
+    assert.match(body, /status\s*=\s*'claimed'/i);
+  }
+});
+
 test('async extraction queue config hashes are deterministic and category-specific', () => {
   assert.equal(
     getConfigHash({ category: 'GST' }),

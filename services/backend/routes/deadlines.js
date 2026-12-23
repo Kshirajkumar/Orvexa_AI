@@ -5,6 +5,7 @@
 
 const express = require('express');
 const router = express.Router();
+const { parseListPage, applyListPage, listPageInfo } = require('../lib/listPagination');
 const { supabase, isConnected } = require('../db/supabase');
 const { getOwnedClientIds, assertOwnedClient } = require('../lib/ownership');
 const { getSupabaseConfigurationMessage } = require('../lib/supabaseErrors');
@@ -48,18 +49,21 @@ let fallbackTasks = [
 // GET /api/v1/deadlines — Get all compliance tasks (optional filters)
 router.get('/', async (req, res) => {
   try {
+    const page = parseListPage(req.query);
+    if (page === false) return res.status(400).json({ success: false, message: 'Invalid pagination.' });
     if (isConnected) {
       const ownedClientIds = await getOwnedClientIds(req.user.id);
       if (ownedClientIds.length === 0) {
-        return res.json({ success: true, count: 0, source: 'supabase', data: [] });
+        return res.json({ success: true, count: 0, source: 'supabase', data: [], pagination: listPageInfo(page, 0) });
       }
-      let query = supabase.from('compliance_tasks').in('client_id', ownedClientIds).select('*').order('due_date', { ascending: true });
+      const columns = page ? 'id,client_id,client_name,form_type,due_date,status,progress,assigned_to,notes,created_at,updated_at' : '*';
+      let query = supabase.from('compliance_tasks').in('client_id', ownedClientIds).select(columns).order('due_date', { ascending: true });
       if (req.query.clientId) query = query.eq('client_id', req.query.clientId);
       if (req.query.status) query = query.eq('status', req.query.status);
       if (req.query.assignedTo) query = query.eq('assigned_to', req.query.assignedTo);
-      const { data, error } = await query;
+      const { data, error } = await applyListPage(query, page);
       if (error) throw error;
-      return res.json({ success: true, count: data.length, source: 'supabase', data });
+      return res.json({ success: true, count: data.length, source: 'supabase', data, pagination: listPageInfo(page, data.length) });
     }
     let tasks = fallbackTasks;
     if (req.query.clientId) tasks = tasks.filter(t => t.client_id === req.query.clientId);

@@ -1,10 +1,12 @@
 const logger = require('./logger');
+const { runWithSupabaseSource } = require('./supabaseSourceAttribution');
 
 const WORKER_TASKS = [
-  { name: 'extraction-queue', baseDelayMs: 2_000, maxDelayMs: 30_000 },
-  { name: 'storage-cleanup', baseDelayMs: 15_000, maxDelayMs: 60_000 },
+  { name: 'extraction-queue', baseDelayMs: 2_000, maxDelayMs: 60_000 },
+  { name: 'storage-cleanup', baseDelayMs: 15_000, maxDelayMs: 300_000 },
   { name: 'telegram-schedules', baseDelayMs: 15_000, maxDelayMs: 60_000 },
-  { name: 'website-email-outbox', baseDelayMs: 30_000, maxDelayMs: 120_000 },
+  { name: 'website-email-outbox', baseDelayMs: 30_000, maxDelayMs: 300_000 },
+  { name: 'website-verification-cleanup', baseDelayMs: 900_000, maxDelayMs: 900_000 },
 ];
 
 function createBackgroundWorkerScheduler({
@@ -37,7 +39,8 @@ function createBackgroundWorkerScheduler({
       let processed = 0;
       let failed = false;
       try {
-        const result = await due.run();
+        const source = `worker:${due.name === 'extraction-queue' ? 'extraction' : due.name === 'storage-cleanup' ? 'storage-cleanup' : due.name === 'telegram-schedules' ? 'telegram-schedule' : due.name === 'website-email-outbox' ? 'email-outbox' : 'verification-cleanup'}`;
+        const result = await runWithSupabaseSource(source, due.run);
         processed = typeof result === 'number' ? result : Number(result?.processed) || 0;
         failed = Boolean(due.hasFailed?.());
         if (failed && due.canRetry && !due.canRetry()) {
@@ -99,6 +102,7 @@ function createDefaultBackgroundWorkerScheduler() {
     { ...WORKER_TASKS[1], run: storage.processStorageCleanupJobs, hasFailed: storage.didLastPollFail, canRetry: storage.canRetryLastPoll },
     { ...WORKER_TASKS[2], run: telegram.processDueTelegramSchedules, hasFailed: telegram.didLastPollFail, canRetry: telegram.canRetryLastPoll },
     { ...WORKER_TASKS[3], run: websiteEmail.pollWebsiteEmailOutbox, hasFailed: websiteEmail.didLastPollFail, canRetry: websiteEmail.canRetryLastPoll },
+    { ...WORKER_TASKS[4], run: websiteEmail.cleanupExpiredWebsiteVerifications, hasFailed: websiteEmail.didCleanupFail, canRetry: websiteEmail.canRetryCleanup },
   ];
   if (process.env.EXTRACTION_ASYNC_ENABLED === 'true') {
     tasks.unshift({ ...WORKER_TASKS[0], run: extraction.processExtractionQueueJobs, hasFailed: extraction.didLastPollFail, canRetry: extraction.canRetryLastPoll });

@@ -42,6 +42,7 @@ const { corsOptions } = require('./lib/corsPolicy');
 const logger = require('./lib/logger');
 const { createDefaultBackgroundWorkerScheduler } = require('./lib/backgroundWorkerScheduler');
 const { createHttpMetrics } = require('./lib/httpMetrics');
+const { runWithSupabaseSource, startSourceMetricsReporter, stopSourceMetricsReporter } = require('./lib/supabaseSourceAttribution');
 const { checkPythonExtractionWorker, getPythonWorkerConfiguration, stopWarmWorkerDaemon } = require('./lib/pythonExtractionBridge');
 const { checkExtractionReadiness, createReadinessCache } = require('./lib/extractionReadiness');
 const { getStorageBucket } = require('./lib/documentStorage');
@@ -104,6 +105,17 @@ app.use('/api/v1/telegram', express.json({ limit: '2mb' }));
 app.use('/telegram', express.json({ limit: '2mb' }));
 app.use(express.json({ limit: DEFAULT_BODY_LIMIT, verify: captureWhatsAppWebhookBody }));
 app.use(express.urlencoded({ extended: false, limit: '100kb' }));
+
+app.use((req, _res, next) => {
+  const path = req.path;
+  const source = path.includes('/telegram/unread') ? 'route:telegram-unread'
+    : path.startsWith('/api/v1/clients') ? 'route:clients'
+      : path.startsWith('/api/v1/documents') ? 'route:documents'
+        : path.startsWith('/api/v1/deadlines') ? 'route:deadlines'
+          : path.startsWith('/api/v1/extraction') ? 'route:extraction'
+            : path === '/api/v1/health/ready' ? 'health:readiness' : 'backend:default';
+  runWithSupabaseSource(source, next);
+});
 
 // Request logger
 app.use((req, res, next) => {
@@ -329,6 +341,7 @@ const server = app.listen(PORT, () => {
     storage: process.env.SUPABASE_STORAGE_BUCKET ? 'configured' : 'not_configured'
   });
   logger.info('SERVER', 'health endpoint ready', { path: '/api/v1/health' });
+  startSourceMetricsReporter();
   extractionReadinessCache.refresh();
   telegramRouter.configureWebhook().catch((error) => {
     logger.error('TELEGRAM', 'webhook auto-configuration failed', { error });
@@ -359,6 +372,7 @@ function shutdown(signal, exitCode = 0) {
   logger.info('SERVER', `Received ${signal}; stopping background workers.`);
   stopWorker('keep-alive worker', () => require('./lib/keepAliveWorker').stopKeepAliveWorker?.());
   stopWorker('shared background worker scheduler', () => backgroundWorkerScheduler?.stop());
+  stopWorker('Supabase source metrics reporter', stopSourceMetricsReporter);
   stopWorker('warm Python extraction daemon', stopWarmWorkerDaemon);
   server.close((error) => {
     if (error) {

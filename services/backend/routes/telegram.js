@@ -14,6 +14,11 @@ const { requireAuth } = require('../middleware/requireAuth');
 const { assertOwnedClient } = require('../lib/ownership');
 const { invalidateClientPortalAccessCache } = require('../lib/clientPortalAccessCache');
 const { isClientAccount } = require('../lib/accountRoles');
+const { runWithSupabaseSource } = require('../lib/supabaseSourceAttribution');
+
+const TELEGRAM_UNREAD_CACHE_TTL_MS = 10_000;
+const TELEGRAM_UNREAD_STALE_TTL_MS = 5 * 60_000;
+const telegramUnreadCache = new Map();
 
 const botToken = () => process.env.TELEGRAM_BOT_TOKEN || '';
 const webhookSecret = () => process.env.TELEGRAM_WEBHOOK_SECRET || '';
@@ -764,11 +769,21 @@ router.get('/search', requireAuth, async (req, res) => {
 });
 
 router.get('/unread', requireAuth, async (req, res) => {
+  const userId = req.user.id;
+  const now = Date.now();
+  let cached = telegramUnreadCache.get(userId);
+  if (cached && now - cached.cachedAt < TELEGRAM_UNREAD_CACHE_TTL_MS) {
+    return res.json({ success: true, ...cached.value, cached: true, degraded: false });
+  }
+  if (cached?.pending) {
+    const result = await cached.pending;
+    return res.json({ success: true, ...result, cached: true, degraded: Boolean(result.degraded) });
+  }
+
+  const pending = (async () => {
   try {
-    if (!isConnected) return res.json({ success: true, counts: {}, total: 0 });
-    const { data: unreadRows, error } = await supabase.rpc('get_telegram_unread_counts', {
-      p_user_id: req.user.id,
-    });
+    if (!isConnected) throw new Error('Telegram unread counts are unavailable while the database is disconnected.');
+    const { data: unreadRows, error } = await runWithSupabaseSource('route:telegram-unread', () => supabase.rpc('get_telegram_unread_counts', { p_user_id: userId }));
     if (error) throw error;
 
     const counts = {};
@@ -779,8 +794,33 @@ router.get('/unread', requireAuth, async (req, res) => {
       total += count;
     });
 
-    return res.json({ success: true, counts, total });
-  } catch (error) { return res.status(500).json({ success: false, message: error.message }); }
+    const value = { counts, total, available: true, degraded: false };
+    telegramUnreadCache.set(userId, { cachedAt: Date.now(), value });
+    return value;
+  } catch (error) {
+    const previous = telegramUnreadCache.get(userId);
+    if (previous?.value && Date.now() - previous.cachedAt <= TELEGRAM_UNREAD_STALE_TTL_MS) {
+      return { ...previous.value, available: true, degraded: true };
+    }
+    console.error('[Telegram] Unread counts unavailable:', error.message);
+    return { counts: null, total: null, available: false, degraded: true };
+  } finally {
+    const current = telegramUnreadCache.get(userId);
+    if (current?.pending === pending) {
+      if (current.value) telegramUnreadCache.set(userId, { value: current.value, cachedAt: current.cachedAt });
+      else telegramUnreadCache.delete(userId);
+    }
+  }
+  })();
+  telegramUnreadCache.set(userId, { ...(cached?.value ? { value: cached.value, cachedAt: cached.cachedAt } : {}), pending });
+  const result = await pending;
+  // Keep a bounded cache; user IDs are trusted auth identities and are never logged.
+  if (telegramUnreadCache.size > 10_000) {
+    for (const [key, entry] of telegramUnreadCache) {
+      if (!entry.pending && Date.now() - entry.cachedAt > TELEGRAM_UNREAD_STALE_TTL_MS) telegramUnreadCache.delete(key);
+    }
+  }
+  return res.json({ success: true, ...result, cached: false });
 });
 
 router.get('/previews', requireAuth, async (req, res) => {
@@ -798,37 +838,8 @@ router.get('/previews', requireAuth, async (req, res) => {
       return res.json({ success: true, data });
     }
 
-    const { data: clients, error: clientError } = await supabase
-      .from('clients')
-      .select('id')
-      .eq('user_id', req.user.id)
-      .is('deletion_requested_at', null)
-      .limit(200);
-    if (clientError) throw clientError;
-    const clientIds = (clients || []).map((client) => client.id);
-    if (!clientIds.length) return res.json({ success: true, data: {} });
-
-    const data = {};
-    const batchSize = 5;
-    for (let index = 0; index < clientIds.length; index += batchSize) {
-      const batch = await Promise.all(clientIds.slice(index, index + batchSize).map(async (clientId) => {
-        const { data: message, error } = await supabase
-          .from('telegram_messages')
-          .select('client_id,body,message_type,direction,created_at')
-          .eq('client_id', clientId)
-          .eq('direction', 'inbound')
-          .order('created_at', { ascending: false })
-          .order('id', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-        if (error) throw error;
-        return message;
-      }));
-      batch.filter(Boolean).forEach((message) => {
-        data[message.client_id] = message;
-      });
-    }
-    return res.json({ success: true, data });
+    console.error('[Telegram] /previews RPC failed; refusing per-client query fallback:', rpcError?.message || 'invalid RPC result');
+    return res.status(503).json({ success: false, message: 'Telegram previews are temporarily unavailable.' });
   } catch (error) {
     console.error('[Telegram] /previews error:', error.message);
     return res.status(500).json({ success: false, message: 'Could not load Telegram message previews.' });

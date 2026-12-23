@@ -11,6 +11,8 @@
     "migrate:client-deletion": "node db/apply_client_deletion_migration.js",
     "migrate:telegram-unread-counts": "node db/apply_telegram_unread_counts_migration.js",
     "migrate:extraction-claim-hot-path": "node db/apply_extraction_claim_hot_path_migration.js",
+    "migrate:query-count-baseline": "node db/apply_query_count_baseline_migration.js",
+    "migrate:extraction-lease-sweep-cron": "node db/apply_extraction_lease_sweep_cron_migration.js",
     "migrate:telegram": "node db/apply_telegram_migration.js",
     "migrate:notifications": "node db/apply_notifications_migration.js",
     "test": "node --test test/*.test.js"

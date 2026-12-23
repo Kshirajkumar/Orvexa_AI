@@ -12,6 +12,27 @@ const CLAIM_LIMIT = 10;
 let polling = false;
 let lastPollFailed = false;
 let lastPollRetryable = true;
+let cleanupFailed = false;
+let cleanupRetryable = true;
+
+async function cleanupExpiredWebsiteVerifications(database = supabase) {
+  cleanupFailed = false;
+  cleanupRetryable = true;
+  if (!database) return 0;
+  try {
+    const { data, error } = await withWorkerClaimSlot(
+      () => database.rpc('cleanup_expired_website_email_verifications'),
+      'cleanup_expired_website_email_verifications'
+    );
+    if (error) throw error;
+    return Number(data) || 0;
+  } catch (error) {
+    cleanupFailed = true;
+    cleanupRetryable = isRetryableWorkerError(error);
+    console.error('[Website Email] Could not clean up expired verifications:', error.message);
+    return 0;
+  }
+}
 
 function renderEmailTemplate(template, variables = {}, html = false) {
   if (typeof template !== 'string') throw new Error('Email template content is missing.');
@@ -96,8 +117,6 @@ async function processWebsiteEmailOutboxBatch({
   senderConfigurationIssue = getResendConfigurationIssue
 } = {}) {
   if (!database) return { processed: 0, skipped: 'database_unavailable' };
-  const { error: cleanupError } = await withWorkerClaimSlot(() => database.rpc('cleanup_expired_website_email_verifications'), 'cleanup_expired_website_email_verifications');
-  if (cleanupError) throw new Error(`Could not clean up expired email verifications: ${cleanupError.message}`);
   if (!resendConfigured()) return { processed: 0, skipped: 'resend_not_configured' };
 
   const senderIssue = senderConfigurationIssue();
@@ -138,6 +157,10 @@ async function pollWebsiteEmailOutbox() {
 }
 
 module.exports = {
+  pollWebsiteEmailOutbox,
+  cleanupExpiredWebsiteVerifications,
+  didCleanupFail: () => cleanupFailed,
+  canRetryCleanup: () => cleanupRetryable,
   didLastPollFail: () => lastPollFailed,
   canRetryLastPoll: () => lastPollRetryable,
   processWebsiteEmailJob,

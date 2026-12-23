@@ -7,8 +7,16 @@ const resend = require('../lib/resend');
 const { encryptVerificationUrl } = require('../lib/websiteEmailVerification');
 const {
   processWebsiteEmailOutboxBatch,
+  cleanupExpiredWebsiteVerifications,
   renderEmailTemplate
 } = require('../lib/websiteEmailOutboxWorker');
+
+test('verification cleanup runs independently from outbox claims', async () => {
+  const calls = [];
+  const database = { rpc: async (name) => { calls.push(name); return { data: 3, error: null }; } };
+  assert.equal(await cleanupExpiredWebsiteVerifications(database), 3);
+  assert.deepEqual(calls, ['cleanup_expired_website_email_verifications']);
+});
 
 test('email templates escape HTML variables and reject missing placeholders', () => {
   assert.equal(renderEmailTemplate('<p>Hello {{name}}</p>', { name: '<Taylor & Co>' }, true), '<p>Hello &lt;Taylor &amp; Co&gt;</p>');
@@ -273,7 +281,7 @@ test('website email outbox does not claim jobs until Resend is configured', asyn
   });
 
   assert.deepEqual(result, { processed: 0, skipped: 'resend_not_configured' });
-  assert.equal(cleanupCount, 1);
+  assert.equal(cleanupCount, 0);
   assert.equal(claimCount, 0);
 });
 

@@ -91,20 +91,46 @@ router.get('/status', requireAuth, async (_req, res) => {
 // GET /api/v1/whatsapp/messages — List all WhatsApp messages
 router.get('/messages', requireAuth, async (req, res) => {
   try {
+    const requestedLimit = Number.parseInt(String(req.query.limit || '100'), 10);
+    const limit = Number.isInteger(requestedLimit) ? Math.max(1, Math.min(requestedLimit, 200)) : 100;
+    let cursor = null;
+    if (req.query.cursor) {
+      try {
+        const decoded = JSON.parse(Buffer.from(String(req.query.cursor), 'base64url').toString('utf8'));
+        if (typeof decoded?.createdAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(decoded.createdAt)
+          || !Number.isFinite(Date.parse(decoded.createdAt))
+          || typeof decoded?.id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(decoded.id)) throw new Error('invalid cursor');
+        cursor = decoded;
+      } catch {
+        return res.status(400).json({ success: false, message: 'WhatsApp message cursor is invalid.' });
+      }
+    }
     if (isConnected) {
       const ownedClientIds = await getOwnedClientIds(req.user.id);
       if (ownedClientIds.length === 0) {
-        return res.json({ success: true, count: 0, source: 'supabase', data: [] });
+        return res.json({ success: true, count: 0, source: 'supabase', data: [], nextCursor: null });
       }
-      let query = supabase.from('whatsapp_messages').select('*').in('client_id', ownedClientIds).order('created_at', { ascending: false });
+      let query = supabase.from('whatsapp_messages').select('*').in('client_id', ownedClientIds)
+        .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(limit + 1);
       if (req.query.clientId) query = query.eq('client_id', req.query.clientId);
+      if (cursor) query = query.or(`created_at.lt.${cursor.createdAt},and(created_at.eq.${cursor.createdAt},id.lt.${cursor.id})`);
       const { data, error } = await query;
       if (error) throw error;
-      return res.json({ success: true, count: data.length, source: 'supabase', data });
+      const hasMore = data.length > limit;
+      const page = data.slice(0, limit);
+      const last = page[page.length - 1];
+      const nextCursor = hasMore && last ? Buffer.from(JSON.stringify({ createdAt: last.created_at, id: last.id })).toString('base64url') : null;
+      return res.json({ success: true, count: page.length, source: 'supabase', data: page, nextCursor });
     }
     let msgs = fallbackMessages;
     if (req.query.clientId) msgs = msgs.filter(m => m.client_id === req.query.clientId);
-    res.json({ success: true, count: msgs.length, source: 'demo', data: msgs });
+    msgs = msgs.slice().sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+    if (cursor) msgs = msgs.filter((message) => message.created_at < cursor.createdAt || (message.created_at === cursor.createdAt && message.id < cursor.id));
+    const page = msgs.slice(0, limit);
+    const nextCursor = msgs.length > limit && page.length
+      ? Buffer.from(JSON.stringify({ createdAt: page[page.length - 1].created_at, id: page[page.length - 1].id })).toString('base64url')
+      : null;
+    res.json({ success: true, count: page.length, source: 'demo', data: page, nextCursor });
   } catch (err) {
     console.error('[WhatsApp] Could not list messages:', err.message);
     const configMessage = getSupabaseConfigurationMessage(err, 'WhatsApp messages');

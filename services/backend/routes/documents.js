@@ -4,6 +4,7 @@
 
 const express = require('express');
 const router = express.Router();
+const { parseListPage, applyListPage, listPageInfo } = require('../lib/listPagination');
 const crypto = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { supabase, isConnected } = require('../db/supabase');
@@ -129,12 +130,15 @@ router.get('/search', async (req, res) => {
 // GET /api/v1/documents — List documents (optional ?clientId= filter)
 router.get('/', async (req, res) => {
   try {
+    const page = parseListPage(req.query);
+    if (page === false) return res.status(400).json({ success: false, message: 'Invalid pagination.' });
     if (isConnected && supabase) {
       const ownedClientIds = await getOwnedClientIds(req.user.id);
       if (ownedClientIds.length === 0) {
-        return res.json({ success: true, count: 0, source: 'supabase', data: [] });
+        return res.json({ success: true, count: 0, source: 'supabase', data: [], pagination: listPageInfo(page, 0) });
       }
-      let query = supabase.from('documents_metadata').select('*')
+      const columns = page ? 'id,client_id,client_name,file_name,file_type,file_size_kb,category,source,status,assessment_year,confidence_score,extracted_data,created_at,verified_by,verified_at' : '*';
+      let query = supabase.from('documents_metadata').select(columns)
         .in('client_id', ownedClientIds)
         .is('deletion_requested_at', null)
         .neq('source', 'Telegram')
@@ -142,9 +146,9 @@ router.get('/', async (req, res) => {
       if (req.query.clientId) query = query.eq('client_id', req.query.clientId);
       if (req.query.status) query = query.eq('status', req.query.status);
       if (req.query.category) query = query.eq('category', req.query.category);
-      const { data, error } = await query;
+      const { data, error } = await applyListPage(query, page);
       if (error) throw error;
-      return res.json({ success: true, count: data.length, source: 'supabase', data });
+      return res.json({ success: true, count: data.length, source: 'supabase', data, pagination: listPageInfo(page, data.length) });
     }
     if (process.env.NODE_ENV === 'production') {
       return res.status(503).json({ success: false, message: 'Cloud document storage is unavailable. Reconnect the production database and try again.' });

@@ -35,6 +35,25 @@ test('PostgREST breaker does not intercept Storage/Auth or unrelated requests', 
   assert.equal(circuit.getState().consecutiveFailures, 0);
 });
 
+test('PostgREST requests carry controlled source attribution and permanent missing RPC errors are not retried', async () => {
+  const { runWithSupabaseSource } = require('../lib/supabaseSourceAttribution');
+  let calls = 0;
+  const recorded = [];
+  const circuit = createPostgrestCircuitBreakerFetch({
+    fetchImpl: async (_url, init) => {
+      calls += 1;
+      assert.equal(new Headers(init.headers).get('x-orvexa-source'), 'route:telegram-unread');
+      return new Response(JSON.stringify({ code: 'PGRST202' }), { status: 400, headers: { 'content-type': 'application/json' } });
+    },
+    sourceMetrics: { record: (event) => recorded.push(event) },
+  });
+  const response = await runWithSupabaseSource('route:telegram-unread', () => circuit.fetch('https://example.supabase.co/rest/v1/rpc/get_telegram_unread_counts'));
+  assert.equal(response.status, 400);
+  assert.equal(calls, 1);
+  assert.equal(recorded.at(-1).missingRpc, true);
+  assert.deepEqual(circuit.getState().missingRpcPaths, ['/rest/v1/rpc/get_telegram_unread_counts']);
+});
+
 test('a successful non-transient PostgREST response resets the failure count', async () => {
   let status = 503;
   const circuit = createPostgrestCircuitBreakerFetch({ fetchImpl: async () => ({ status }) });

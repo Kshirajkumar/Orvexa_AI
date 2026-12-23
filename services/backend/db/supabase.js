@@ -105,4 +105,10 @@ function createEphemeralAuthClient({ preferPublishable = false } = {}) {
   });
 }
 
-module.exports = { supabase, isConnected, SUPABASE_SERVER_KEY, createEphemeralAuthClient };
+module.exports = {
+  supabase,
+  isConnected,
+  SUPABASE_SERVER_KEY,
+  createEphemeralAuthClient,
+  getPostgrestCircuitState: () => postgrestCircuit.getState(),
+};

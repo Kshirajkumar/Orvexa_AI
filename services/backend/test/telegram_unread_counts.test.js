@@ -19,5 +19,9 @@ test('unread endpoint consumes aggregate counts without downloading individual m
   assert.ok(route, 'unread route should exist');
   assert.match(route[0], /rpc\('get_telegram_unread_counts'/);
   assert.match(route[0], /Number\(row\.unread_count\)/);
+  assert.match(route[0], /TELEGRAM_UNREAD_CACHE_TTL_MS/);
+  assert.match(route[0], /TELEGRAM_UNREAD_STALE_TTL_MS/);
+  assert.match(route[0], /available: false, degraded: true/);
+  assert.match(route[0], /runWithSupabaseSource\('route:telegram-unread'/);
   assert.doesNotMatch(route[0], /\.from\('telegram_messages'\)/);
 });

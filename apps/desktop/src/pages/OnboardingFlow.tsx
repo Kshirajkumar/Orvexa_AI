@@ -31,6 +31,14 @@ export function OnboardingFlow() {
   const [step1Loading, setStep1Loading] = useState(false);
   const [step1Error, setStep1Error] = useState('');
 
+  const sessionExpired = state.sessionStatus === 'expired' || /session is invalid|session has expired|unauthorized/i.test(step1Error);
+
+  function getSetupError(error: unknown): string {
+    if (error instanceof Error && error.message.trim()) return error.message;
+    if (typeof error === 'string' && error.trim()) return error;
+    return 'We could not finish setup because something unexpected happened. Your entries are still here. Try again or sign out and sign in again.';
+  }
+
   function addClient() {
     setClients(prev => [
       ...prev,
@@ -48,6 +56,7 @@ export function OnboardingFlow() {
 
   // Save the profile and any clients added during onboarding.
   async function handleStep1Submit() {
+    if (step1Loading) return;
     if (!name.trim()) { setStep1Error('Please enter your full name.'); return; }
     setStep1Loading(true);
     setStep1Error('');
@@ -78,8 +87,12 @@ export function OnboardingFlow() {
       const completion = await apiCompleteOnboarding();
       if (!completion.success) throw new Error(completion.message || 'Could not complete onboarding.');
       dispatch({ type: 'COMPLETE_ONBOARDING' });
-    } catch (err: any) {
-      setStep1Error(err.message || 'Something went wrong. Please try again.');
+    } catch (err: unknown) {
+      const message = getSetupError(err);
+      if (/session is invalid|session has expired|unauthorized/i.test(message)) {
+        dispatch({ type: 'SESSION_INVALID' });
+      }
+      setStep1Error(message);
     } finally {
       setStep1Loading(false);
     }
@@ -143,11 +156,26 @@ export function OnboardingFlow() {
             </div>
             <button className="ob-add-client-btn" onClick={addClient}>+ Add a Client</button>
 
-            {step1Error && <div className="ob-error">{step1Error}</div>}
+            {step1Error && (
+              <div className={`ob-error ob-error-recovery${sessionExpired ? ' is-session-error' : ''}`} role="alert" aria-live="assertive">
+                <div className="ob-error-copy">
+                  <strong>{sessionExpired ? 'Your session needs attention' : 'Setup could not be completed'}</strong>
+                  <span>{sessionExpired ? 'Your session is no longer valid. Sign in again to continue safely.' : step1Error}</span>
+                </div>
+                <div className="ob-error-actions">
+                  <button type="button" className="ob-btn-secondary" onClick={() => void handleStep1Submit()} disabled={step1Loading}>
+                    Try again
+                  </button>
+                  <button type="button" className="ob-btn-secondary ob-btn-signout" onClick={() => dispatch({ type: 'LOGOUT' })} disabled={step1Loading}>
+                    {sessionExpired ? 'Sign out and sign in again' : 'Sign out'}
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="ob-actions">
-              <button className="ob-skip" onClick={() => void handleStep1Submit()}>Continue</button>
-              <button className="ob-btn-primary" onClick={handleStep1Submit} disabled={step1Loading}>
+              <button type="button" className="ob-skip" onClick={() => void handleStep1Submit()} disabled={step1Loading}>Continue</button>
+              <button type="button" className="ob-btn-primary" onClick={() => void handleStep1Submit()} disabled={step1Loading}>
                 {step1Loading ? <span className="ob-spinner" /> : 'Save & Finish'}
               </button>
             </div>
@@ -352,6 +380,23 @@ export function OnboardingFlow() {
           color: #fca5a5;
           font-size: 13px;
         }
+        .ob-error-recovery {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 16px;
+        }
+        .ob-error-recovery.is-session-error {
+          background: rgba(245, 158, 11, 0.1);
+          border-color: rgba(245, 158, 11, 0.3);
+          color: #fcd34d;
+        }
+        .ob-error-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+        .ob-error-copy strong { color: #fff; font-size: 13px; }
+        .ob-error-copy span { color: inherit; line-height: 1.45; }
+        .ob-error-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+        .ob-btn-signout { color: #fecaca; border-color: rgba(248, 113, 113, 0.35); }
+        .ob-btn-signout:hover:not(:disabled) { background: rgba(239, 68, 68, 0.14); }
 
         .ob-actions {
           display: flex;
@@ -554,6 +599,9 @@ export function OnboardingFlow() {
           .ob-form-grid { grid-template-columns: 1fr; }
           .ob-actions { flex-direction: column-reverse; align-items: stretch; }
           .ob-btn-primary, .ob-skip { justify-content: center; width: 100%; }
+          .ob-error-recovery { align-items: stretch; flex-direction: column; }
+          .ob-error-actions { flex-direction: column; }
+          .ob-error-actions .ob-btn-secondary { width: 100%; }
         }
 
         /* Scrollbar */

@@ -3,7 +3,7 @@ import { Icon } from './Icon';
 import { useAppState, useDispatch } from '../state/store';
 import type { Page } from '../types';
 import { allTasks } from '../lib/domain';
-import { fetchTelegramUnread } from '../lib/api';
+import { useTelegramUnread } from '../lib/telegramUnreadStore';
 
 const NAV: Array<{ g: string; items: Array<[Page, string, string]> }> = [
   { g: 'Workspace', items: [['dashboard', 'Dashboard', 'grid']] },
@@ -32,38 +32,9 @@ export function Sidebar() {
   const s = useAppState();
   const dispatch = useDispatch();
   const collapsed = s.sidebarCollapsed;
-  const [unreadChatTotal, setUnreadChatTotal] = React.useState(0);
-  const [unreadRefreshFailed, setUnreadRefreshFailed] = React.useState(false);
-
-  React.useEffect(() => {
-    let active = true;
-    async function loadUnread() {
-      try {
-        const summary = await fetchTelegramUnread();
-        if (active) {
-          setUnreadChatTotal(summary.total);
-          setUnreadRefreshFailed(false);
-        }
-      } catch (error) {
-        if (active) setUnreadRefreshFailed(true);
-        console.warn('Failed to refresh unread Telegram count', error);
-      }
-    }
-    void loadUnread();
-    const onUpdated = () => void loadUnread();
-    const onFocus = () => {
-      if (document.visibilityState === 'visible') void loadUnread();
-    };
-    window.addEventListener('taxflow:unread-updated', onUpdated);
-    window.addEventListener('focus', onFocus);
-    document.addEventListener('visibilitychange', onFocus);
-    return () => {
-      active = false;
-      window.removeEventListener('taxflow:unread-updated', onUpdated);
-      window.removeEventListener('focus', onFocus);
-      document.removeEventListener('visibilitychange', onFocus);
-    };
-  }, []);
+  const unread = useTelegramUnread(s.currentUser?.id);
+  const unreadChatTotal = unread.total;
+  const unreadRefreshFailed = unread.degraded;
 
   const badge = (id: Page): { n: number; hot?: boolean; chatUnread?: boolean; stale?: boolean } | null => {
     if (id === 'extract') {
