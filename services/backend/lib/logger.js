@@ -26,11 +26,23 @@ function formatValue(value) {
 }
 
 function write(level, scope, message, details = {}) {
-  const metadata = Object.entries(sanitize(details))
-    .filter(([, value]) => value !== undefined)
-    .map(([key, value]) => `${key}=${formatValue(value)}`)
-    .join(' ');
-  const line = `${new Date().toISOString()} ${level.padEnd(5)} [Orvexa] ${scope.padEnd(10)} ${message}${metadata ? ` ${metadata}` : ''}`;
+  const sanitized = sanitize(details);
+  const ts = new Date().toISOString();
+  let line;
+
+  if (process.env.LOG_FORMAT === 'json') {
+    const entry = { ts, level, scope, msg: message };
+    for (const [key, value] of Object.entries(sanitized)) {
+      if (value !== undefined) entry[key] = value;
+    }
+    line = JSON.stringify(entry);
+  } else {
+    const metadata = Object.entries(sanitized)
+      .filter(([, value]) => value !== undefined)
+      .map(([key, value]) => `${key}=${formatValue(value)}`)
+      .join(' ');
+    line = `${ts} ${level.padEnd(5)} [Orvexa] ${scope.padEnd(10)} ${message}${metadata ? ` ${metadata}` : ''}`;
+  }
 
   if (level === 'ERROR') console.error(line);
   else if (level === 'WARN') console.warn(line);

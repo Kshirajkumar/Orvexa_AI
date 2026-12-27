@@ -13,6 +13,7 @@ const { invalidateOwnedClientIds } = require('../lib/ownership');
 const { invalidateClientPortalAccessCache } = require('../lib/clientPortalAccessCache');
 const { isClientAccount } = require('../lib/accountRoles');
 const { isoDateTimeOffset } = require('../lib/dateDefaults');
+const { parseListPage, listPageInfo } = require('../lib/listPagination');
 
 function addCloudDocumentToTree(entries, document) {
   const createdAt = new Date(document.created_at);
@@ -158,14 +159,27 @@ function storeClientsCache(userId, clients) {
   clientsCache.set(userId, clients);
 }
 
-// GET /api/v1/clients — List all clients
+// GET /api/v1/clients — List all clients (supports opt-in ?limit=&offset= pagination)
 router.get('/', async (req, res) => {
   try {
+    const page = parseListPage(req.query);
+    if (page === false) {
+      return res.status(400).json({ success: false, message: 'Invalid pagination parameters. Use limit (1-500) and offset (>= 0).' });
+    }
+    const sliceClients = (list) => (page ? list.slice(page.offset, page.offset + page.limit) : list);
+
     if (isConnected) {
       const userId = req.user.id;
       const cachedClients = clientsCache.get(userId);
       if (cachedClients) {
-        return res.json({ success: true, count: cachedClients.length, source: 'supabase', data: cachedClients });
+        const sliced = sliceClients(cachedClients);
+        return res.json({
+          success: true,
+          count: sliced.length,
+          source: 'supabase',
+          data: sliced,
+          ...(page ? { pagination: listPageInfo(page, sliced.length) } : {}),
+        });
       }
       let data;
       let stable = false;
@@ -190,9 +204,23 @@ router.get('/', async (req, res) => {
       const clients = data.map(client => ({ ...client, country_name: client.supported_countries?.country_name, currency_code: client.supported_countries?.currency_code }));
       storeClientsCache(userId, clients);
       clientsCacheVersions.delete(userId);
-      return res.json({ success: true, count: clients.length, source: 'supabase', data: clients });
+      const sliced = sliceClients(clients);
+      return res.json({
+        success: true,
+        count: sliced.length,
+        source: 'supabase',
+        data: sliced,
+        ...(page ? { pagination: listPageInfo(page, sliced.length) } : {}),
+      });
     }
-    res.json({ success: true, count: fallbackClients.length, source: 'demo', data: fallbackClients });
+    const slicedFallback = sliceClients(fallbackClients);
+    res.json({
+      success: true,
+      count: slicedFallback.length,
+      source: 'demo',
+      data: slicedFallback,
+      ...(page ? { pagination: listPageInfo(page, slicedFallback.length) } : {}),
+    });
   } catch (err) {
     console.error('[Clients] Could not list clients:', err.message);
     res.status(500).json({ success: false, message: err.message });

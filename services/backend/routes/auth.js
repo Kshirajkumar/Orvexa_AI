@@ -23,6 +23,20 @@ const { requireAuth, invalidateAuthTokenCache } = require('../middleware/require
 const { deleteAccountStorage, deleteAccountVaultSecrets, purgeAccountCompletely } = require('../lib/accountDeletion');
 const { isResendConfigured, getResendConfigurationIssue, sendEmailVerificationCode } = require('../lib/resend');
 const logger = require('../lib/logger');
+const { createMemoryRateLimit } = require('../middleware/memoryRateLimit');
+
+const authLoginRateLimit = createMemoryRateLimit({
+  windowMs: 60_000,
+  max: 20,
+  keyPrefix: 'auth:login',
+  message: 'Too many authentication attempts. Please wait a minute and try again.',
+});
+const authStrictRateLimit = createMemoryRateLimit({
+  windowMs: 10 * 60_000,
+  max: 5,
+  keyPrefix: 'auth:strict',
+  message: 'Too many requests for this action. Please try again in a few minutes.',
+});
 const ALLOWED_PRACTICE_TYPES = new Set(['Chartered Accountant (CA)', 'Individual']);
 const ACCOUNT_DELETE_CONFIRMATION = 'DELETE MY ACCOUNT';
 const ACCOUNT_DELETE_CHALLENGE_LIFETIME_SECONDS = 5 * 60;
@@ -255,7 +269,7 @@ function requireSupabase(res) {
 // server-generated six-digit verification code through Resend.
 // A DB trigger auto-creates the user_profiles row.
 // ──────────────────────────────────────────────────────────
-router.post('/signup', async (req, res) => {
+router.post('/signup', authStrictRateLimit, async (req, res) => {
   if (!requireSupabase(res)) return;
 
   let createdUserId = '';
@@ -351,7 +365,7 @@ router.post('/signup', async (req, res) => {
   }
 });
 
-router.post('/verify-email-otp', async (req, res) => {
+router.post('/verify-email-otp', authLoginRateLimit, async (req, res) => {
   if (!requireSupabase(res)) return;
   const verificationId = typeof req.body?.verificationId === 'string' ? req.body.verificationId.trim() : '';
   const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
@@ -405,7 +419,7 @@ router.post('/verify-email-otp', async (req, res) => {
   }
 });
 
-router.post('/resend-email-otp', async (req, res) => {
+router.post('/resend-email-otp', authStrictRateLimit, async (req, res) => {
   if (!requireSupabase(res)) return;
   const verificationId = typeof req.body?.verificationId === 'string' ? req.body.verificationId.trim() : '';
   const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
@@ -432,7 +446,7 @@ router.post('/resend-email-otp', async (req, res) => {
 //         user knows to sign up — without leaking password-check info.
 // Step 2: Only if the account exists do we call signInWithPassword.
 // ──────────────────────────────────────────────────────────
-router.post('/login', async (req, res) => {
+router.post('/login', authLoginRateLimit, async (req, res) => {
   if (!requireSupabase(res)) return;
 
   try {
@@ -515,7 +529,7 @@ router.post('/login', async (req, res) => {
 // POST /api/v1/auth/refresh
 // Exchange a refresh token for a new access token when the short-lived access
 // token expires during normal desktop app use.
-router.post('/refresh', async (req, res) => {
+router.post('/refresh', authLoginRateLimit, async (req, res) => {
   if (!requireSupabase(res)) return;
 
   const refreshToken = typeof req.body?.refreshToken === 'string'
@@ -566,7 +580,7 @@ router.post('/refresh', async (req, res) => {
 // POST /api/v1/auth/forgot-password
 // Sends a password reset email through Supabase Auth's configured email provider.
 // ──────────────────────────────────────────────────────────
-router.post('/forgot-password', async (req, res) => {
+router.post('/forgot-password', authStrictRateLimit, async (req, res) => {
   if (!requireSupabase(res)) return;
 
   const { email } = req.body;

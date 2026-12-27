@@ -61,6 +61,77 @@
   }
 }
 
+.page-skeleton {
+  display: grid;
+  gap: 18px;
+  min-height: 360px;
+  padding: 24px 28px;
+  align-content: start;
+}
+
+.page-skeleton-header {
+  display: grid;
+  gap: 8px;
+}
+
+.page-skeleton-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.page-skeleton-bar,
+.page-skeleton-card,
+.page-skeleton-panel {
+  display: block;
+  border-radius: 10px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--line) 68%, var(--panel)) 25%,
+    color-mix(in srgb, var(--blue) 14%, var(--panel)) 50%,
+    color-mix(in srgb, var(--line) 68%, var(--panel)) 75%
+  );
+  background-size: 220% 100%;
+  animation: page-skeleton-shimmer 1.3s ease-in-out infinite;
+}
+
+.page-skeleton-title {
+  width: min(240px, 55%);
+  height: 24px;
+}
+
+.page-skeleton-subtitle {
+  width: min(380px, 80%);
+  height: 12px;
+}
+
+.page-skeleton-card {
+  height: 88px;
+}
+
+.page-skeleton-panel {
+  height: 210px;
+}
+
+@keyframes page-skeleton-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+@media (max-width: 720px) {
+  .page-skeleton-stats {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-skeleton-bar,
+  .page-skeleton-card,
+  .page-skeleton-panel {
+    animation: none;
+  }
+}
+
 /* ==========================================================================
    SIDEBAR LAYOUT & PINNED BOTTOM SECTION
    ========================================================================== */

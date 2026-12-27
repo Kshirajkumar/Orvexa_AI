@@ -99,7 +99,7 @@ export function DocumentPreviewDialog({
           {!url ? (
             <div className="tg-file-preview-loading"><span className="spin" />Preparing preview…</div>
           ) : resolvedMimeType.startsWith('image/') ? (
-            <img src={url} alt={fileName} />
+            <img src={url} alt={fileName} loading="lazy" decoding="async" />
           ) : resolvedMimeType === 'application/pdf' ? (
             <iframe src={url} title={`PDF preview: ${fileName}`} />
           ) : resolvedMimeType.startsWith('video/') ? (

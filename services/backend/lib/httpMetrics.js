@@ -13,20 +13,33 @@ function createHttpMetrics({ now = Date.now, report = (fields) => logger.info('H
   let successful = 0;
   let routes = new Map();
 
-  function flush(currentTime) {
-    if (currentTime - windowStartedAt < REPORT_INTERVAL_MS || requests === 0) return;
+  function buildSnapshot(currentTime) {
     const routeMetrics = Object.fromEntries([...routes.entries()].map(([route, data]) => {
-      const samples = data.latencies.sort((a, b) => a - b);
+      const samples = [...data.latencies].sort((a, b) => a - b);
       return [route, {
         requests: data.requests,
         p95LatencyMs: samples[Math.min(samples.length - 1, Math.ceil(samples.length * 0.95) - 1)] || 0,
       }];
     }));
-    report({ windowSeconds: Math.round((currentTime - windowStartedAt) / 1000), requests, successRate: successful / requests, routes: routeMetrics });
+    return {
+      windowSeconds: Math.max(0, Math.round((currentTime - windowStartedAt) / 1000)),
+      requests,
+      successRate: requests > 0 ? successful / requests : 1,
+      routes: routeMetrics,
+    };
+  }
+
+  function flush(currentTime) {
+    if (currentTime - windowStartedAt < REPORT_INTERVAL_MS || requests === 0) return;
+    report(buildSnapshot(currentTime));
     windowStartedAt = currentTime;
     requests = 0;
     successful = 0;
     routes = new Map();
+  }
+
+  function snapshot() {
+    return buildSnapshot(now());
   }
 
   function record({ path, status, durationMs }) {
@@ -41,7 +54,7 @@ function createHttpMetrics({ now = Date.now, report = (fields) => logger.info('H
     if (status >= 200 && status < 300) successful += 1;
   }
 
-  return { record };
+  return { record, snapshot };
 }
 
 module.exports = { createHttpMetrics, routeKey };

@@ -73,7 +73,7 @@ export function FileArtifactCard({
         aria-label={onOpen ? `Open ${fileName}` : undefined}
       >
         {previewUrl ? (
-          <span className="file-artifact-preview"><img src={previewUrl} alt="" loading="lazy" /></span>
+          <span className="file-artifact-preview"><img src={previewUrl} alt="" loading="lazy" decoding="async" /></span>
         ) : (
           <span className="file-artifact-icon">
             <Icon name={fileIconName(fileName, mimeType)} size={21} />

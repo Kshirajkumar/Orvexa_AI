@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { useDebounce } from '../lib/useDebounce';
 import { Icon } from '../components/Icon';
 import { FileArtifactCard } from '../components/FileArtifactCard';
 import { DocumentPreviewDialog } from '../components/DocumentPreviewDialog';
@@ -270,8 +271,10 @@ export function FilesPage() {
     setPendingOpenFile(null);
   }, [pendingOpenFile, loadedClientId, client, entries]);
 
+  const debouncedQuery = useDebounce(query, 180);
+
   const visibleEntries = useMemo(() => {
-    const term = query.trim().toLowerCase();
+    const term = debouncedQuery.trim().toLowerCase();
     if (!term) return entries;
     const filter = (items: DocumentTreeEntry[]): DocumentTreeEntry[] => items.flatMap(item => {
       if (item.type === 'file') return item.name.toLowerCase().includes(term) ? [item] : [];
@@ -279,7 +282,7 @@ export function FilesPage() {
       return item.name.toLowerCase().includes(term) || children.length ? [{ ...item, children }] : [];
     });
     return filter(entries);
-  }, [entries, query]);
+  }, [entries, debouncedQuery]);
 
   const currentSelectedEntry = selected ? findEntryAtPath(entries, selected.path) : null;
   const selectedFolderEntry = currentSelectedEntry?.type === 'folder'

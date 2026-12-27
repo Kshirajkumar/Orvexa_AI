@@ -51,8 +51,17 @@ class PageErrorBoundary extends Component<{ children: ReactNode; resetKey: strin
 
 function PageFallback() {
   return (
-    <div className="page-loading-fallback" aria-busy="true" style={{ padding: 32, opacity: 0.7 }}>
-      Loading workspace…
+    <div className="page-loading-fallback page-skeleton" role="status" aria-busy="true" aria-label="Loading workspace">
+      <div className="page-skeleton-header" aria-hidden="true">
+        <span className="page-skeleton-bar page-skeleton-title" />
+        <span className="page-skeleton-bar page-skeleton-subtitle" />
+      </div>
+      <div className="page-skeleton-stats" aria-hidden="true">
+        <span className="page-skeleton-card" />
+        <span className="page-skeleton-card" />
+        <span className="page-skeleton-card" />
+      </div>
+      <div className="page-skeleton-panel" aria-hidden="true" />
     </div>
   );
 }

@@ -34,6 +34,7 @@ const metadataRouter = require('./routes/metadata');
 const chatRouter = require('./routes/chat');
 const websiteSubmissionsRouter = require('./routes/websiteSubmissions');
 const { requireAuth } = require('./middleware/requireAuth');
+const { createBrotliMiddleware } = require('./middleware/brotliMiddleware');
 
 const { supabase, isConnected, isPostgrestCircuitOpen } = require('./db/supabase');
 const { captureWhatsAppWebhookBody } = require('./lib/whatsappWebhookSecurity');
@@ -82,7 +83,14 @@ const DEFAULT_BODY_LIMIT = '1mb';
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
 if (process.env.DISABLE_COMPRESSION !== 'true') {
-  app.use(compression({ threshold: 1024 }));
+  app.use(createBrotliMiddleware({ threshold: 1024 }));
+  app.use(compression({
+    threshold: 1024,
+    filter: (req, res) => {
+      if (res.getHeader('Content-Encoding')) return false;
+      return compression.filter(req, res);
+    },
+  }));
 }
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -245,6 +253,7 @@ app.get('/api/v1/health/detailed', requireOpsToken, async (_req, res) => {
       migration: 'document_lifecycle.sql'
     },
     extractionWorker,
+    metrics: httpMetrics.snapshot(),
     ai: {
       provider: 'Google Gemini',
       model: process.env.GEMINI_MODEL || 'gemini-1.5-flash',
@@ -346,6 +355,11 @@ const server = app.listen(PORT, () => {
     logger.info('SERVER', 'background workers disabled on web process (RUN_WORKERS=false)');
   }
 });
+// Keep server timeouts aligned with Render's reverse proxy (60s idle) and
+// protect against hung / slowloris connections.
+server.keepAliveTimeout = 65_000;
+server.headersTimeout = 66_000;
+server.requestTimeout = 120_000;
 
 let shuttingDown = false;
 function stopWorker(name, stop) {

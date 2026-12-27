@@ -22,6 +22,7 @@ import {
   type ExtractionFieldAlias,
 } from '../lib/api';
 import { emitToast } from '../lib/toast';
+import { useDebounce } from '../lib/useDebounce';
 import {
   CURRENT_SUPPORTED_ASSESSMENT_YEAR,
   SUPPORTED_ASSESSMENT_YEARS,
@@ -704,8 +705,10 @@ export function ExtractPage() {
     ? CATEGORIES.filter(([value]) => clientCategories.includes(value)).slice(0, 3)
     : CATEGORIES.slice(0, 3);
 
+  const debouncedRawSearch = useDebounce(rawSearch, 180);
+
   const visibleRawFiles = useMemo(() => {
-    const q = rawSearch.trim().toLowerCase();
+    const q = debouncedRawSearch.trim().toLowerCase();
     if (!q) return rawFiles;
     return rawFiles.filter(
       (item) =>
@@ -713,7 +716,7 @@ export function ExtractPage() {
         item.folderPath.toLowerCase().includes(q) ||
         (item.category || '').toLowerCase().includes(q),
     );
-  }, [rawFiles, rawSearch]);
+  }, [rawFiles, debouncedRawSearch]);
 
   const supportedVisibleRawIds = useMemo(
     () => visibleRawFiles.filter((item) => item.isSupportedFormat).map((item) => item.documentId),
