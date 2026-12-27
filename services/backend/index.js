@@ -46,12 +46,6 @@ const { runWithSupabaseSource, startSourceMetricsReporter, stopSourceMetricsRepo
 const { checkPythonExtractionWorker, getPythonWorkerConfiguration, stopWarmWorkerDaemon } = require('./lib/pythonExtractionBridge');
 const { checkExtractionReadiness, createReadinessCache } = require('./lib/extractionReadiness');
 const { getStorageBucket } = require('./lib/documentStorage');
-const {
-  getKeepAliveStatus,
-  keepAliveActivityMiddleware,
-  startKeepAliveWorker,
-  stopKeepAliveWorker
-} = require('./lib/keepAliveWorker');
 
 const initialExtractionReadiness = {
   status: 'unavailable',
@@ -96,7 +90,6 @@ app.use((_req, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();
 });
-app.use(keepAliveActivityMiddleware);
 app.use(cors(corsOptions));
 app.use('/api/v1/public/website', express.json({ limit: '64kb' }));
 // Authenticate large-payload routes before parsing >1 MB JSON bodies so
@@ -252,7 +245,6 @@ app.get('/api/v1/health/detailed', requireOpsToken, async (_req, res) => {
       migration: 'document_lifecycle.sql'
     },
     extractionWorker,
-    keepAlive: getKeepAliveStatus(),
     ai: {
       provider: 'Google Gemini',
       model: process.env.GEMINI_MODEL || 'gemini-1.5-flash',
@@ -353,10 +345,7 @@ const server = app.listen(PORT, () => {
   } else {
     logger.info('SERVER', 'background workers disabled on web process (RUN_WORKERS=false)');
   }
-  startKeepAliveWorker();
 });
-
-server.on('close', stopKeepAliveWorker);
 
 let shuttingDown = false;
 function stopWorker(name, stop) {
@@ -371,7 +360,6 @@ function shutdown(signal, exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info('SERVER', `Received ${signal}; stopping background workers.`);
-  stopWorker('keep-alive worker', () => require('./lib/keepAliveWorker').stopKeepAliveWorker?.());
   stopWorker('shared background worker scheduler', () => backgroundWorkerScheduler?.stop());
   stopWorker('Supabase source metrics reporter', stopSourceMetricsReporter);
   stopWorker('warm Python extraction daemon', stopWarmWorkerDaemon);

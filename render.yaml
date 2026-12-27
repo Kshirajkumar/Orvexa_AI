@@ -1,6 +1,4 @@
 # Orvexa Backend — Render Blueprint
-# Keep-alive targets are owned by Orvexa (Kshirajkumar/Orvexa_AI and
-# Kshirajkumar/Orvexa_AI_Status_Checker) and point only to memory-only health endpoints.
 # When upgrading off Render free tier, split extraction workers and ClamAV into
 # dedicated background/private services so OCR memory spikes cannot affect API traffic.
 services:
@@ -16,16 +14,3 @@ services:
         value: "true"
       - key: EXTRACTION_ASYNC_ENABLED
         value: "true"
-      # Owned by Orvexa_AI_Status_Checker (memory-only /api/health endpoint).
-      - key: KEEP_ALIVE_STATUS_URL
-        value: https://status.getorvexa.in/api/health
-      - key: KEEP_ALIVE_STATUS_FALLBACK_URL
-        value: https://orvexa-ai-status-checker.onrender.com/api/health
-      # Owned by Orvexa_AI API (memory-only /api/v1/health endpoint).
-      - key: KEEP_ALIVE_API_URL
-        value: https://api.getorvexa.in/api/v1/health
-      - key: KEEP_ALIVE_API_FALLBACK_URL
-        value: https://orvexa-ai-8vbc.onrender.com/api/v1/health
-      # 5-minute interval reduces unnecessary gateway load while preventing idle spin-down.
-      - key: KEEP_ALIVE_INTERVAL_MS
-        value: "300000"

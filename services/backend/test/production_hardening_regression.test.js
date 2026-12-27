@@ -54,7 +54,7 @@ test('operational hardening includes shutdown hooks, short ownership cache, and 
   assert.match(indexSource, /SIGTERM/);
   assert.match(indexSource, /backgroundWorkerScheduler\?\.stop/);
   assert.match(indexSource, /RUN_WORKERS !== 'false'/);
-  assert.match(indexSource, /startKeepAliveWorker\(\)/);
+  assert.doesNotMatch(indexSource, /keepAliveWorker|startKeepAliveWorker/);
   assert.doesNotMatch(indexSource, /start(?:ExtractionQueue|StorageCleanup|TelegramSchedule|WebsiteEmailOutbox)Worker/);
   assert.match(indexSource, /stopWarmWorkerDaemon/);
   assert.match(indexSource, /unhandledRejection/);

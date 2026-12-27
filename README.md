@@ -133,12 +133,6 @@ Use the Docker runtime with the repository root as the Render service root and `
 
 Configure Render's health check path as `/api/v1/health/ready`, not the liveness endpoint. After deployment, readiness must return HTTP 200 before extraction traffic is accepted. It verifies Python worker dependencies, required database tables, the private Storage bucket, the async queue table when enabled, and the required ClamAV scanner. The protected `/api/v1/health/detailed` endpoint with `x-ops-token` provides operational diagnostics. The public `/api/v1/health` endpoint only proves that Node/Express is running.
 
-### Keep-alive and status monitor
-
-In production, the backend keep-alive worker starts automatically unless `RUN_WORKERS=false` or `KEEP_ALIVE_ENABLED=false`. The Render Blueprint configures one-minute HTTPS checks to the status service and backend health endpoint, with direct Render URLs as fallbacks. The status service independently probes the backend every minute. The worker also records incoming request activity; its detailed metrics are available only from the ops-token-protected `/api/v1/health/detailed` endpoint.
-
-Both repositories include a GitHub Actions workflow that checks both services every five minutes and falls back from the custom domain to the Render URL. Keep the workflows enabled on each repository's default branch. A running peer can wake a sleeping service; if both services are stopped, the external GitHub schedule is the wake-up source. This is best-effort on Render's free plan—scheduled workflows can be delayed, and free instance-hour limits or platform incidents can still stop services.
-
 ### 2. Run development
 
 You can run both backend and desktop UI concurrently using the built-in runner:
