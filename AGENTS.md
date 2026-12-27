@@ -130,3 +130,10 @@ At the end of substantive work, report: issues discovered; issues fixed; tests a
 - Never modify production data without explicit approval.
 - Preserve existing functionality.
 - Work systematically, prioritizing security, data integrity, payment correctness, and authentication.
+
+### Mandatory GitHub CI verification & lockfile integrity
+
+- Before pushing after any merge, dependency change, or backend/worker edit, verify `services/backend/extraction-worker/orvexa_core_rs/Cargo.lock` matches `Cargo.toml` by running `cargo test --manifest-path services/backend/extraction-worker/orvexa_core_rs/Cargo.toml --locked --lib`.
+- Never blind-keep `--ours` / `--theirs` on `Cargo.lock` or `package-lock.json` during merge conflict resolution; always regenerate and re-verify with `--locked` / `npm ci`.
+- Run `npm --prefix services/backend test` for backend changes and `npm --prefix apps/desktop run build` for desktop changes before committing.
+- Keep `.github/workflows/backend-worker.yml`'s Docker smoke check on `/api/v1/health` (fast in-memory liveness check).

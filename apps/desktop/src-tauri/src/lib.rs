@@ -635,7 +635,9 @@ pub fn run() {
                 if let Ok(cache_dir) = app.path().app_cache_dir() {
                     let open_dir = cache_dir.join("opened-documents");
                     if open_dir.exists() {
-                        sweep_opened_documents_dir(&open_dir, std::time::Duration::from_secs(60 * 60));
+                        std::thread::spawn(move || {
+                            sweep_opened_documents_dir(&open_dir, std::time::Duration::from_secs(60 * 60));
+                        });
                     }
                 }
             }

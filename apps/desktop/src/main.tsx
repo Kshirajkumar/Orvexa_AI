@@ -25,5 +25,5 @@ requestAnimationFrame(() => {
   const bootScreen = document.getElementById('boot-screen');
   if (!bootScreen) return;
   bootScreen.classList.add('is-ready');
-  window.setTimeout(() => bootScreen.remove(), 520);
+  window.setTimeout(() => bootScreen.remove(), 220);
 });

@@ -9,7 +9,7 @@
     "build": "tsc -b && vite build",
     "test:e2e": "playwright test",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "node scripts/tauri-run.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.2",
