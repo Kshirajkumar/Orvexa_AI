@@ -37,12 +37,14 @@ jobs:
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.88
 
       - name: Install extraction worker dependencies & build Rust core
         working-directory: services/backend/extraction-worker
         run: |
           python -m pip install -r requirements.txt pytest
-          cargo test --manifest-path orvexa_core_rs/Cargo.toml --lib
+          cargo test --manifest-path orvexa_core_rs/Cargo.toml --locked --lib
           maturin develop --release --manifest-path orvexa_core_rs/Cargo.toml
 
       - name: Run Python worker tests

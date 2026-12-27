@@ -12,8 +12,7 @@ static NUMBER_BODY_RE: Lazy<Regex> =
 static FY_AY_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(\d{4})-(\d{2})$").unwrap());
 static SLASH_DATE_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"^(\d{1,2})[/\-](\d{1,2})[/\-](\d{4})$").unwrap());
-static ISO_DATE_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^(\d{4})-(\d{2})-(\d{2})$").unwrap());
+static ISO_DATE_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(\d{4})-(\d{2})-(\d{2})$").unwrap());
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NormalizedAmount {
@@ -59,8 +58,9 @@ pub fn normalize_indian_amount(raw: Option<&str>, dr_is_negative: bool) -> Norma
         cleaned = caps[1].trim().to_string();
     }
     if let Some(caps) = CR_DR_RE.captures(&cleaned) {
-        cleaned = caps[1].trim().to_string();
+        let amount = caps[1].trim().to_string();
         let suffix = caps[2].to_uppercase();
+        cleaned = amount;
         if suffix == "DR" && dr_is_negative {
             sign = -1.0;
         } else if suffix == "CR" && !dr_is_negative {
@@ -246,9 +246,22 @@ mod tests {
 
     #[test]
     fn test_indian_amounts() {
-        assert_eq!(normalize_indian_amount(Some("₹1,25,000.50"), true).value, Some(125000.5));
-        assert_eq!(normalize_indian_amount(Some("(5,000.00)"), true).value, Some(-5000.0));
-        assert_eq!(normalize_indian_amount(Some("1200 DR"), true).value, Some(-1200.0));
+        assert_eq!(
+            normalize_indian_amount(Some("₹1,25,000.50"), true).value,
+            Some(125000.5)
+        );
+        assert_eq!(
+            normalize_indian_amount(Some("(5,000.00)"), true).value,
+            Some(-5000.0)
+        );
+        assert_eq!(
+            normalize_indian_amount(Some("1200 DR"), true).value,
+            Some(-1200.0)
+        );
+        assert_eq!(
+            normalize_indian_amount(Some("1200 CR"), true).value,
+            Some(1200.0)
+        );
     }
 
     #[test]
