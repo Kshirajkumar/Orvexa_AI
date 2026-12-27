@@ -43,6 +43,10 @@ jobs:
       - name: Install extraction worker dependencies & build Rust core
         working-directory: services/backend/extraction-worker
         run: |
+          python -m venv .venv
+          source .venv/bin/activate
+          echo "VIRTUAL_ENV=$VIRTUAL_ENV" >> "$GITHUB_ENV"
+          echo "$VIRTUAL_ENV/bin" >> "$GITHUB_PATH"
           python -m pip install -r requirements.txt pytest
           cargo test --manifest-path orvexa_core_rs/Cargo.toml --locked --lib
           maturin develop --release --manifest-path orvexa_core_rs/Cargo.toml
