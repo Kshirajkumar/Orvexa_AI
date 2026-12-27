@@ -205,8 +205,8 @@ app.get('/api/v1/health/detailed', requireOpsToken, async (_req, res) => {
 
   if (isConnected) {
     const [clientsResult, cleanupResult] = await Promise.allSettled([
-      supabase.from('clients').select('*', { count: 'exact', head: true }),
-      supabase.from('storage_cleanup_jobs').select('id', { count: 'exact', head: true })
+      supabase.from('clients').select('id', { count: 'estimated', head: true }),
+      supabase.from('storage_cleanup_jobs').select('id', { count: 'estimated', head: true })
     ]);
 
     if (clientsResult.status === 'fulfilled') {

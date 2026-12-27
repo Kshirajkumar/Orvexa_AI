@@ -1,5 +1,66 @@
-const { supabase, isConnected } = require('../db/supabase');
+const crypto = require('node:crypto');
+const {
+  supabase,
+  isConnected,
+  isAuthCircuitOpen,
+  getAuthRetryAfterSeconds,
+} = require('../db/supabase');
 const { isClientAccount } = require('../lib/accountRoles');
+const logger = require('../lib/logger');
+
+const PORTAL_AUTH_CACHE_TTL_MS = 15_000;
+const PORTAL_AUTH_CACHE_MAX_ENTRIES = 1_000;
+const portalAuthCache = new Map();
+
+function hashToken(token) {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function isPortalCacheEnabled() {
+  return process.env.DISABLE_PORTAL_AUTH_CACHE !== 'true'
+    && process.env.NODE_ENV !== 'test'
+    && !process.env.NODE_TEST_CONTEXT;
+}
+
+function getCachedPortalSession(tokenKey) {
+  if (!isPortalCacheEnabled()) return null;
+  const entry = portalAuthCache.get(tokenKey);
+  if (!entry) return null;
+  if (Date.now() >= entry.expiresAt) {
+    portalAuthCache.delete(tokenKey);
+    return null;
+  }
+  portalAuthCache.delete(tokenKey);
+  portalAuthCache.set(tokenKey, entry);
+  return entry;
+}
+
+function setCachedPortalSession(tokenKey, user, client) {
+  if (!isPortalCacheEnabled()) return;
+  if (portalAuthCache.size >= PORTAL_AUTH_CACHE_MAX_ENTRIES) {
+    const oldestKey = portalAuthCache.keys().next().value;
+    if (oldestKey) portalAuthCache.delete(oldestKey);
+  }
+  portalAuthCache.set(tokenKey, {
+    user,
+    client,
+    expiresAt: Date.now() + PORTAL_AUTH_CACHE_TTL_MS,
+  });
+}
+
+function invalidateClientPortalAuthForClient(clientId) {
+  const id = String(clientId || '').trim();
+  if (!id) return;
+  for (const [key, entry] of portalAuthCache) {
+    if (String(entry?.client?.id || '') === id) {
+      portalAuthCache.delete(key);
+    }
+  }
+}
+
+function clearClientPortalAuthCache() {
+  portalAuthCache.clear();
+}
 
 async function requireClientPortalAuth(req, res, next) {
   if (!isConnected || !supabase) {
@@ -19,9 +80,35 @@ async function requireClientPortalAuth(req, res, next) {
     return res.status(401).json({ success: false, message: 'Sign in to access the client portal.' });
   }
 
+  const tokenKey = hashToken(token);
+  const cached = getCachedPortalSession(tokenKey);
+  if (cached) {
+    req.portalUser = cached.user;
+    req.portalClient = cached.client;
+    req.accessToken = token;
+    return next();
+  }
+
+  if (isAuthCircuitOpen()) {
+    const retryAfter = getAuthRetryAfterSeconds() || 30;
+    res.setHeader('Retry-After', String(retryAfter));
+    return res.status(503).json({
+      success: false,
+      message: 'Portal authentication is temporarily unavailable. Please try again shortly.'
+    });
+  }
+
   try {
     const { data: authData, error: authError } = await supabase.auth.getUser(token);
     const user = authData?.user;
+    if (authError?.status === 503 || authError?.code === 'AUTH_CIRCUIT_OPEN') {
+      const retryAfter = getAuthRetryAfterSeconds() || 30;
+      res.setHeader('Retry-After', String(retryAfter));
+      return res.status(503).json({
+        success: false,
+        message: 'Portal authentication is temporarily unavailable. Please try again shortly.'
+      });
+    }
     if (authError || !user) {
       return res.status(401).json({ success: false, message: 'Your portal session is invalid or has expired.' });
     }
@@ -81,14 +168,19 @@ async function requireClientPortalAuth(req, res, next) {
       return res.status(403).json({ success: false, code: 'portal_access_revoked', message: 'The portal email on file has changed. You have been signed out; contact your CA for updated access.' });
     }
 
+    setCachedPortalSession(tokenKey, user, client);
     req.portalUser = user;
     req.portalClient = client;
     req.accessToken = token;
     return next();
   } catch (error) {
-    console.error('[Client Portal] Authentication failed:', error.message);
+    logger.error('PORTAL_AUTH', 'client portal authentication failed', { error: error?.message });
     return res.status(503).json({ success: false, message: 'Portal access could not be verified. Please try again shortly.' });
   }
 }
 
-module.exports = { requireClientPortalAuth };
+module.exports = {
+  requireClientPortalAuth,
+  invalidateClientPortalAuthForClient,
+  clearClientPortalAuthCache,
+};

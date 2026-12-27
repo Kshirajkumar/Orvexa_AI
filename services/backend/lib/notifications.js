@@ -107,7 +107,7 @@ async function listNotifications({ userId, limit = 20 }) {
     try {
       const { data, error, count } = await supabase
         .from('notifications')
-        .select('*', { count: 'exact' })
+        .select('id, user_id, event_type, title, message, entity_type, entity_id, metadata, read_at, created_at', { count: 'estimated' })
         .eq('user_id', userId)
         .order('created_at', { ascending: false })
         .limit(limit);
@@ -116,7 +116,7 @@ async function listNotifications({ userId, limit = 20 }) {
 
       const { count: unreadCount } = await supabase
         .from('notifications')
-        .select('id', { count: 'exact', head: true })
+        .select('id', { count: 'estimated', head: true })
         .eq('user_id', userId)
         .is('read_at', null);
 

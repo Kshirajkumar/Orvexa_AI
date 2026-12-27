@@ -312,6 +312,8 @@ async function getOrCreateTelegramPortalInvite(client, { createdBy, preferredTok
   return token;
 }
 
+const TELEGRAM_MESSAGE_COLUMNS = 'id,client_id,provider_message_id,provider_response_id,direction,chat_id,sender_user_id,body,message_type,delivery_status,approved_by,approved_at,created_at,is_read,read_at';
+
 async function sendTrackedTelegramMessage({ client, chatId, providerMessageId, body, label }) {
   let { data: queuedMessage, error: queueError } = await supabase.from('telegram_messages')
     .insert({
@@ -322,12 +324,12 @@ async function sendTrackedTelegramMessage({ client, chatId, providerMessageId, b
       body: redactPortalInviteLinks(body),
       delivery_status: 'queued'
     })
-    .select('*')
+    .select(TELEGRAM_MESSAGE_COLUMNS)
     .single();
 
   if (queueError?.code === '23505') {
     const existing = await supabase.from('telegram_messages')
-      .select('*')
+      .select(TELEGRAM_MESSAGE_COLUMNS)
       .eq('provider_message_id', providerMessageId)
       .eq('direction', 'outbound')
       .single();
@@ -867,7 +869,7 @@ router.get('/clients/:clientId/messages', requireAuth, async (req, res) => {
     if (!isConnected || !(await assertOwnedClient(req.user.id, req.params.clientId))) return res.status(404).json({ success: false, message: 'Client not found.' });
     const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 200);
     const [{ data, error }, { data: client, error: clientError }] = await Promise.all([
-      supabase.from('telegram_messages').select('*')
+      supabase.from('telegram_messages').select(TELEGRAM_MESSAGE_COLUMNS)
         .eq('client_id', req.params.clientId)
         .order('created_at', { ascending: false })
         .order('id', { ascending: false })

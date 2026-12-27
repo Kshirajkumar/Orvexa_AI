@@ -149,7 +149,7 @@ test('keepAliveService pings targets in parallel, defers self-ping on external t
 
   // Self-ping requests do NOT reset lastExternalRequestAt or defer the next self-ping.
   service.recordIncomingRequest({ isKeepAlivePing: true });
-  currentNow += 60_000;
+  currentNow += 300_000;
   requested.length = 0;
   const thirdTick = await service.pingOnce();
   assert.equal(thirdTick.pinged, 2);
@@ -262,7 +262,7 @@ test('start triggers immediate wake-up ping and incoming traffic wakes stale pee
 
   // Simulate time advancing past pingIntervalMs without a tick, then external traffic arriving.
   requested.length = 0;
-  currentNow += 90_000;
+  currentNow += 330_000;
   service.recordIncomingRequest({ isKeepAlivePing: false });
   await new Promise((resolve) => setTimeout(resolve, 15));
   assert.deepEqual(requested, [DEFAULT_STATUS_URL]);

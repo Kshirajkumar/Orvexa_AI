@@ -7,6 +7,7 @@ dist
 .playwright-mcp/
 services/backend/New Data Extractions Worker/.venv/
 services/backend/New Data Extractions Worker/.paddlex/
+services/backend/vault/
 
 # Separate repositories — do not push into this repo
 Taxflow.AI Website/

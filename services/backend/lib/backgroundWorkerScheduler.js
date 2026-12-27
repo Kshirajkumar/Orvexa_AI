@@ -15,10 +15,12 @@ function createBackgroundWorkerScheduler({
   clearTimer = clearTimeout,
   now = Date.now,
   random = Math.random,
+  getCircuitState,
 } = {}) {
   let timer = null;
   let running = false;
   let activeTask = false;
+  let pausedForGateway = false;
   const entries = tasks.map((task, index) => ({
     ...task,
     nextAt: 0,
@@ -27,9 +29,43 @@ function createBackgroundWorkerScheduler({
     order: index,
   }));
 
+  function getGatewayOpenUntil(currentTime) {
+    if (typeof getCircuitState !== 'function') return 0;
+    try {
+      const state = getCircuitState();
+      const openUntil = Number(state?.openUntil) || 0;
+      return openUntil > currentTime ? openUntil : 0;
+    } catch {
+      return 0;
+    }
+  }
+
   async function tick() {
     if (!running || activeTask) return;
     const currentTime = now();
+
+    // Pause all background DB polling while the shared PostgREST gateway
+    // circuit is open (e.g. sustained 521/5xx outages).
+    const openUntil = getGatewayOpenUntil(currentTime);
+    if (openUntil > currentTime) {
+      if (!pausedForGateway) {
+        pausedForGateway = true;
+        logger.warn('WORKER', 'pausing background workers while gateway circuit is open', {
+          retryAfterMs: openUntil - currentTime,
+        });
+      }
+      const resumeAt = openUntil + Math.round(500 + random() * 1_500);
+      for (const entry of entries) {
+        if (entry.nextAt < resumeAt) entry.nextAt = resumeAt;
+      }
+      schedule();
+      return;
+    }
+    if (pausedForGateway) {
+      pausedForGateway = false;
+      logger.info('WORKER', 'gateway circuit closed; resuming background workers');
+    }
+
     const due = entries
       .filter((entry) => entry.run && !entry.stopped && entry.nextAt <= currentTime)
       .sort((a, b) => a.nextAt - b.nextAt || a.order - b.order)[0];
@@ -90,10 +126,11 @@ function createBackgroundWorkerScheduler({
     timer = null;
   }
 
-  return { start, stop, tick, getState: () => ({ running, activeTask, tasks: entries.map(({ name, nextAt, delayMs, stopped }) => ({ name, nextAt, delayMs, stopped })) }) };
+  return { start, stop, tick, getState: () => ({ running, activeTask, pausedForGateway, tasks: entries.map(({ name, nextAt, delayMs, stopped }) => ({ name, nextAt, delayMs, stopped })) }) };
 }
 
 function createDefaultBackgroundWorkerScheduler() {
+  const { getPostgrestCircuitState } = require('../db/supabase');
   const extraction = require('./extractionQueueWorker');
   const storage = require('./storageCleanupWorker');
   const telegram = require('./telegramScheduleWorker');
@@ -107,7 +144,7 @@ function createDefaultBackgroundWorkerScheduler() {
   if (process.env.EXTRACTION_ASYNC_ENABLED === 'true') {
     tasks.unshift({ ...WORKER_TASKS[0], run: extraction.processExtractionQueueJobs, hasFailed: extraction.didLastPollFail, canRetry: extraction.canRetryLastPoll });
   }
-  return createBackgroundWorkerScheduler({ tasks });
+  return createBackgroundWorkerScheduler({ tasks, getCircuitState: getPostgrestCircuitState });
 }
 
 module.exports = { createBackgroundWorkerScheduler, createDefaultBackgroundWorkerScheduler, WORKER_TASKS };
