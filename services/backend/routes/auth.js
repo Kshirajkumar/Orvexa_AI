@@ -472,6 +472,14 @@ router.post('/login', async (req, res) => {
     });
 
     if (supaErr || !supaAuth?.session) {
+      if (Number(supaErr?.status) >= 500 && Number(supaErr?.status) <= 599) {
+        return res.status(503).json({
+          success: false,
+          retryable: true,
+          message: 'Sign-in is temporarily unavailable. Please try again shortly.'
+        });
+      }
+
       recordFailedAttempt(rateKey);
       const updated = checkRateLimit(rateKey);
 

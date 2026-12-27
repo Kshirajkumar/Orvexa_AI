@@ -69,3 +69,21 @@ test('permanent failures are stopped while retryable failures keep their bounded
   await scheduler.tick();
   assert.equal(scheduler.getState().tasks[0].stopped, true);
 });
+
+test('retryable worker failures remain scheduled for recovery', async () => {
+  const scheduler = createBackgroundWorkerScheduler({
+    now: () => 0,
+    random: () => 0,
+    setTimer: () => ({ unref() {} }),
+    clearTimer: () => {},
+    tasks: [
+      { name: 'retryable', baseDelayMs: 1, maxDelayMs: 4, run: async () => 0, hasFailed: () => true, canRetry: () => true },
+    ],
+  });
+  scheduler.start();
+  await scheduler.tick();
+  const [task] = scheduler.getState().tasks;
+  assert.equal(task.stopped, false);
+  assert.ok(task.nextAt > 0);
+  scheduler.stop();
+});

@@ -59,7 +59,7 @@ function createWorkerLoadControl({ concurrency = readClaimConcurrency(), random 
   function isRetryableWorkerError(error) {
     const status = Number(error?.status || error?.statusCode);
     const code = String(error?.code || '').toUpperCase();
-    if (status === 503 || status === 504) return true;
+    if (status === 503 || status === 504 || status === 521) return true;
     if (status >= 400 && status < 500) return false;
     if (/^PGRST00[23]$/.test(code)) return true;
     if (/^PGRST\d{3}$/.test(code) || /^(?:22|23|28|42)\w{3}$/.test(code) || code === '42501') return false;

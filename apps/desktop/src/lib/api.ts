@@ -304,6 +304,7 @@ export interface AuthResponse {
   expiresIn?: number;
   email?: string;
   rateLimited?: boolean;
+  retryable?: boolean;
   secondsLeft?: number;
   remainingAttempts?: number;
   accountNotFound?: boolean;

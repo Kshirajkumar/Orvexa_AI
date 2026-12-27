@@ -61,6 +61,7 @@ test('login and refresh use ephemeral auth clients and never taint the shared se
   const userJwt = `${fakeHeader}.${fakePayload}.sig`;
 
   const observedRestAuthHeaders = [];
+  let authResponseMode = 'success';
   global.fetch = async (url, init = {}) => {
     const target = String(url);
     if (!target.startsWith('https://auth-isolation-test.supabase.co')) {
@@ -68,6 +69,15 @@ test('login and refresh use ephemeral auth clients and never taint the shared se
     }
     const headers = new Headers(init.headers || {});
     if (target.includes('/auth/v1/token')) {
+      if (authResponseMode === 'provider-outage') {
+        return new Response('upstream unavailable', { status: 521 });
+      }
+      if (authResponseMode === 'invalid-credentials') {
+        return new Response(JSON.stringify({ msg: 'Invalid login credentials', code: 'invalid_credentials' }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       return new Response(JSON.stringify({
         access_token: userJwt,
         token_type: 'bearer',
@@ -115,6 +125,28 @@ test('login and refresh use ephemeral auth clients and never taint the shared se
     body: JSON.stringify({ refreshToken: 'refresh-token-1' }),
   });
   assert.equal(refreshRes.status, 200);
+
+  authResponseMode = 'provider-outage';
+  const outageRes = await fetch(`${origin}/api/v1/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'ca@example.com', password: 'correct-password' }),
+  });
+  assert.equal(outageRes.status, 503);
+  assert.deepEqual(await outageRes.json(), {
+    success: false,
+    retryable: true,
+    message: 'Sign-in is temporarily unavailable. Please try again shortly.',
+  });
+
+  authResponseMode = 'invalid-credentials';
+  const invalidCredentialsRes = await fetch(`${origin}/api/v1/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'ca@example.com', password: 'wrong-password' }),
+  });
+  assert.equal(invalidCredentialsRes.status, 401);
+  assert.equal((await invalidCredentialsRes.json()).remainingAttempts, 4);
 
   await database.supabase.from('extraction_review_sessions').select('id').limit(1);
   assert.ok(observedRestAuthHeaders.length >= 1);
