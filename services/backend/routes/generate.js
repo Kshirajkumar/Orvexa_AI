@@ -180,7 +180,7 @@ router.post('/computation-sheet', async (req, res) => {
     let extractedDocs = [];
 
     {
-      const { data: client, error: clientError } = await supabase.from('clients').select('*').eq('id', clientId).eq('user_id', req.user.id).single();
+      const { data: client, error: clientError } = await supabase.from('clients').select('id,user_id,name,pan,gstin,phone,email,entity_type,filing_type,gstin_registered,notes,filing_types,country_id,assigned_ca,filing_status,status').eq('id', clientId).eq('user_id', req.user.id).single();
       if (clientError) throw clientError;
       if (client) clientData = client;
 

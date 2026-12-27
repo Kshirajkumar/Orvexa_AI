@@ -68,7 +68,7 @@ router.post('/', requireAuth, async (req, res) => {
           body: normalizedBody(body),
           protected: false,
         })
-        .select('*')
+        .select('id,user_id,name,cat,body,protected,template_key,created_at,updated_at')
         .single();
       if (error) throw error;
       return res.status(201).json({ success: true, source: 'supabase', data });
@@ -111,7 +111,7 @@ router.patch('/:id', requireAuth, requireUuidParams('id'), async (req, res) => {
         .update(updates)
         .eq('id', templateId)
         .eq('user_id', req.user.id)
-        .select('*')
+        .select('id,user_id,name,cat,body,protected,template_key,created_at,updated_at')
         .maybeSingle();
       if (error) throw error;
       if (!data) return res.status(403).json({ success: false, message: 'System or unowned templates cannot be edited.' });

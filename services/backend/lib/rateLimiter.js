@@ -38,20 +38,64 @@ async function consume(bucketKey, limit, windowSeconds) {
   };
 }
 
+/**
+ * Enforce minute + day chat rate limits in a single database round-trip via
+ * consume_api_rate_limits_batch, falling back to sequential consume_api_rate_limit
+ * only if the batch RPC is not yet installed (PGRST202).
+ */
 async function enforceChatRateLimit(userId) {
-  const minute = await consume(
-    `ai:chat:user:${userId}:minute`,
-    CHAT_LIMITS.minute.limit,
-    CHAT_LIMITS.minute.windowSeconds,
-  );
-  if (!minute.allowed) return minute;
+  if (!isConnected || !supabase) throw new RateLimiterUnavailableError();
 
-  const day = await consume(
-    `ai:chat:user:${userId}:day`,
-    CHAT_LIMITS.day.limit,
-    CHAT_LIMITS.day.windowSeconds,
-  );
-  return day;
+  const checks = [
+    {
+      bucket_key: `ai:chat:user:${userId}:minute`,
+      limit: CHAT_LIMITS.minute.limit,
+      window_seconds: CHAT_LIMITS.minute.windowSeconds,
+    },
+    {
+      bucket_key: `ai:chat:user:${userId}:day`,
+      limit: CHAT_LIMITS.day.limit,
+      window_seconds: CHAT_LIMITS.day.windowSeconds,
+    },
+  ];
+
+  const { data: batchRows, error } = await supabase.rpc('consume_api_rate_limits_batch', {
+    p_checks: checks,
+  });
+
+  if (error) {
+    if (error.code === 'PGRST202') {
+      const minute = await consume(checks[0].bucket_key, checks[0].limit, checks[0].window_seconds);
+      if (!minute.allowed) return minute;
+      return consume(checks[1].bucket_key, checks[1].limit, checks[1].window_seconds);
+    }
+    console.error('[RateLimit] Batch counter unavailable; refusing request without retry:', error.code || 'unknown error');
+    throw new RateLimiterUnavailableError();
+  }
+
+  if (!Array.isArray(batchRows) || batchRows.length === 0) {
+    console.error('[RateLimit] Batch counter returned an invalid result.');
+    throw new RateLimiterUnavailableError();
+  }
+
+  for (const row of batchRows) {
+    if (typeof row?.allowed !== 'boolean') {
+      console.error('[RateLimit] Batch counter row is invalid.');
+      throw new RateLimiterUnavailableError();
+    }
+    if (!row.allowed) {
+      return {
+        allowed: false,
+        retryAfterSeconds: Math.max(1, Number(row.retry_after_seconds) || 60),
+      };
+    }
+  }
+
+  const lastRow = batchRows[batchRows.length - 1];
+  return {
+    allowed: true,
+    retryAfterSeconds: Math.max(1, Number(lastRow?.retry_after_seconds) || CHAT_LIMITS.day.windowSeconds),
+  };
 }
 
 module.exports = { consume, enforceChatRateLimit, RateLimiterUnavailableError };

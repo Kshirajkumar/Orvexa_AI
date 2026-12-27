@@ -4,6 +4,7 @@ const { isRetryableWorkerError, withWorkerClaimSlot } = require('./workerLoadCon
 
 const STORAGE_PAGE_SIZE = 100;
 const STORAGE_REMOVE_BATCH_SIZE = 100;
+const MAX_CLEANUP_JOBS_PER_TICK = 3;
 let polling = false;
 let lastPollFailed = false;
 let lastPollRetryable = true;
@@ -15,7 +16,7 @@ async function processStorageCleanupJobs() {
   lastPollRetryable = true;
   let processedCount = 0;
   try {
-    for (let processed = 0; processed < 10; processed += 1) {
+    for (let processed = 0; processed < MAX_CLEANUP_JOBS_PER_TICK; processed += 1) {
       const { data, error } = await withWorkerClaimSlot(() => supabase.rpc('claim_storage_cleanup_job'), 'claim_storage_cleanup_job');
       if (error) throw error;
       const job = Array.isArray(data) ? data[0] : data;

@@ -35,7 +35,7 @@ const chatRouter = require('./routes/chat');
 const websiteSubmissionsRouter = require('./routes/websiteSubmissions');
 const { requireAuth } = require('./middleware/requireAuth');
 
-const { supabase, isConnected } = require('./db/supabase');
+const { supabase, isConnected, isPostgrestCircuitOpen } = require('./db/supabase');
 const { captureWhatsAppWebhookBody } = require('./lib/whatsappWebhookSecurity');
 const { getRequestAttribution } = require('./lib/requestAttribution');
 const { corsOptions } = require('./lib/corsPolicy');
@@ -72,6 +72,7 @@ const extractionReadinessCache = createReadinessCache(async () => {
     queueEnabled: process.env.EXTRACTION_ASYNC_ENABLED === 'true',
     requireMalwareScan: process.env.ORVEXA_REQUIRE_MALWARE_SCAN === 'true',
     clamAvBin: process.env.ORVEXA_CLAMAV_BIN || '',
+    isCircuitOpen: isPostgrestCircuitOpen,
   });
 }, { intervalMs: 60_000, initialResult: initialExtractionReadiness });
 

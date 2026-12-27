@@ -172,7 +172,7 @@ router.get('/:id', async (req, res) => {
     if (isConnected && supabase) {
       const ownedClientIds = await getOwnedClientIds(req.user.id);
       const { data, error } = await supabase
-        .from('documents_metadata').select('*').eq('id', req.params.id)
+        .from('documents_metadata').select('id,client_id,client_name,file_name,file_type,file_size_kb,category,source,status,vault_path,assessment_year,confidence_score,extracted_data,verified_by,verified_at,whatsapp_message_id,created_at,storage_bucket,storage_object_path,file_sha256,mime_type,deletion_requested_at,updated_at,extraction_status,current_extraction_version,approved_extraction_version,extraction_schema_version,upload_purpose_code,upload_purpose_text,classification_status,pipeline_state,extraction_error,extraction_cancel_requested_at').eq('id', req.params.id)
         .is('deletion_requested_at', null)
         .in('client_id', ownedClientIds.length ? ownedClientIds : ['00000000-0000-0000-0000-000000000000']).maybeSingle();
       if (error) throw error;
@@ -925,7 +925,7 @@ router.post('/:id/verify', async (req, res) => {
         }
         const { data: approvedData, error: approvedDataError } = await supabase
           .from('documents_metadata')
-          .select('*')
+          .select('id,client_id,client_name,file_name,file_type,file_size_kb,category,source,status,vault_path,assessment_year,confidence_score,extracted_data,verified_by,verified_at,whatsapp_message_id,created_at,storage_bucket,storage_object_path,file_sha256,mime_type,deletion_requested_at,updated_at,extraction_status,current_extraction_version,approved_extraction_version,extraction_schema_version,upload_purpose_code,upload_purpose_text,classification_status,pipeline_state,extraction_error,extraction_cancel_requested_at')
           .eq('id', document.id)
           .eq('client_id', document.client_id)
           .single();

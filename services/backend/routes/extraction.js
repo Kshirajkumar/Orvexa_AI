@@ -888,7 +888,7 @@ async function processExtractionRequest(req, res) {
     if (isConnected && supabase) {
       const ownedClientIds = await getOwnedClientIds(req.user.id);
       const { data, error } = await supabase
-        .from('documents_metadata').select('*').eq('id', documentId).is('deletion_requested_at', null)
+        .from('documents_metadata').select('id,client_id,client_name,file_name,file_type,file_size_kb,category,source,status,vault_path,assessment_year,confidence_score,extracted_data,verified_by,verified_at,whatsapp_message_id,created_at,storage_bucket,storage_object_path,file_sha256,mime_type,deletion_requested_at,updated_at,extraction_status,current_extraction_version,approved_extraction_version,extraction_schema_version,upload_purpose_code,upload_purpose_text,classification_status,pipeline_state,extraction_error,extraction_cancel_requested_at').eq('id', documentId).is('deletion_requested_at', null)
         .in('client_id', ownedClientIds.length ? ownedClientIds : ['00000000-0000-0000-0000-000000000000']).single();
       if (error) throw new Error(`Document not found in database: ${error.message}`);
       doc = data;
@@ -1596,7 +1596,7 @@ router.get('/versions/:documentId', async (req, res) => {
     if (!document) return res.status(404).json({ success: false, message: 'Document not found.' });
     const { data, error } = await supabase
       .from('extraction_versions')
-      .select('*')
+      .select('id,document_id,client_id,version_number,version_kind,data,provider_score,computed_score,review_score,schema_version,changed_field_count,changed_field_paths,note,base_version,content_sha256,previous_sha256,extraction_run_id,created_by,created_at,source_data')
       .eq('document_id', document.id)
       .order('version_number', { ascending: true });
     if (error) throw error;

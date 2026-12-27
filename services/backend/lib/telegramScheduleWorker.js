@@ -3,6 +3,7 @@ const telegramRouter = require('../routes/telegram');
 const { nextDailyRun } = require('./scheduleTime');
 const { isRetryableWorkerError, withWorkerClaimSlot } = require('./workerLoadControl');
 
+const MAX_SCHEDULES_PER_TICK = 5;
 let polling = false;
 let lastPollFailed = false;
 let lastPollRetryable = true;
@@ -38,7 +39,7 @@ async function processDueTelegramSchedules() {
   lastPollRetryable = true;
   let processedCount = 0;
   try {
-    const { data: schedules, error } = await withWorkerClaimSlot(() => supabase.rpc('claim_due_telegram_message_schedules', { p_limit: 20 }), 'claim_due_telegram_message_schedules');
+    const { data: schedules, error } = await withWorkerClaimSlot(() => supabase.rpc('claim_due_telegram_message_schedules', { p_limit: MAX_SCHEDULES_PER_TICK }), 'claim_due_telegram_message_schedules');
     if (error) throw error;
     for (const schedule of schedules || []) {
       processedCount += 1;

@@ -18,7 +18,10 @@ const { runWithSupabaseSource } = require('../lib/supabaseSourceAttribution');
 
 const TELEGRAM_UNREAD_CACHE_TTL_MS = 10_000;
 const TELEGRAM_UNREAD_STALE_TTL_MS = 5 * 60_000;
+const TELEGRAM_CACHE_MAX_ENTRIES = 2_000;
+const TELEGRAM_PREVIEWS_CACHE_TTL_MS = 10_000;
 const telegramUnreadCache = new Map();
+const telegramPreviewsCache = new Map();
 
 const botToken = () => process.env.TELEGRAM_BOT_TOKEN || '';
 const webhookSecret = () => process.env.TELEGRAM_WEBHOOK_SECRET || '';
@@ -816,35 +819,63 @@ router.get('/unread', requireAuth, async (req, res) => {
   })();
   telegramUnreadCache.set(userId, { ...(cached?.value ? { value: cached.value, cachedAt: cached.cachedAt } : {}), pending });
   const result = await pending;
-  // Keep a bounded cache; user IDs are trusted auth identities and are never logged.
-  if (telegramUnreadCache.size > 10_000) {
+  // Keep a strictly bounded LRU cache; user IDs are trusted auth identities and are never logged.
+  if (telegramUnreadCache.size > TELEGRAM_CACHE_MAX_ENTRIES) {
     for (const [key, entry] of telegramUnreadCache) {
-      if (!entry.pending && Date.now() - entry.cachedAt > TELEGRAM_UNREAD_STALE_TTL_MS) telegramUnreadCache.delete(key);
+      if (telegramUnreadCache.size <= TELEGRAM_CACHE_MAX_ENTRIES) break;
+      if (!entry.pending) telegramUnreadCache.delete(key);
     }
   }
   return res.json({ success: true, ...result, cached: false });
 });
 
 router.get('/previews', requireAuth, async (req, res) => {
-  try {
-    if (!isConnected) return res.json({ success: true, data: {} });
+  const userId = req.user.id;
+  const now = Date.now();
+  const cached = telegramPreviewsCache.get(userId);
+  if (cached && cached.value && now - cached.cachedAt < TELEGRAM_PREVIEWS_CACHE_TTL_MS) {
+    telegramPreviewsCache.delete(userId);
+    telegramPreviewsCache.set(userId, cached);
+    return res.json({ success: true, data: cached.value, cached: true });
+  }
+  if (cached?.pending) {
+    try {
+      const data = await cached.pending;
+      return res.json({ success: true, data, cached: true });
+    } catch {
+      return res.status(503).json({ success: false, message: 'Telegram previews are temporarily unavailable.' });
+    }
+  }
+
+  const pending = (async () => {
+    if (!isConnected) return {};
     const { data: rpcRows, error: rpcError } = await supabase.rpc('get_telegram_client_previews', {
-      p_user_id: req.user.id,
+      p_user_id: userId,
       p_limit: 200,
     });
-    if (!rpcError && Array.isArray(rpcRows)) {
-      const data = {};
-      for (const row of rpcRows) {
-        if (row?.client_id) data[row.client_id] = row;
-      }
-      return res.json({ success: true, data });
+    if (rpcError || !Array.isArray(rpcRows)) {
+      console.error('[Telegram] /previews RPC failed; refusing per-client query fallback:', rpcError?.message || 'invalid RPC result');
+      throw rpcError || new Error('invalid RPC result');
     }
+    const data = {};
+    for (const row of rpcRows) {
+      if (row?.client_id) data[row.client_id] = row;
+    }
+    return data;
+  })();
 
-    console.error('[Telegram] /previews RPC failed; refusing per-client query fallback:', rpcError?.message || 'invalid RPC result');
+  telegramPreviewsCache.set(userId, { pending });
+  try {
+    const data = await pending;
+    if (telegramPreviewsCache.size > TELEGRAM_CACHE_MAX_ENTRIES) {
+      const oldestKey = telegramPreviewsCache.keys().next().value;
+      if (oldestKey) telegramPreviewsCache.delete(oldestKey);
+    }
+    telegramPreviewsCache.set(userId, { value: data, cachedAt: Date.now() });
+    return res.json({ success: true, data });
+  } catch {
+    telegramPreviewsCache.delete(userId);
     return res.status(503).json({ success: false, message: 'Telegram previews are temporarily unavailable.' });
-  } catch (error) {
-    console.error('[Telegram] /previews error:', error.message);
-    return res.status(500).json({ success: false, message: 'Could not load Telegram message previews.' });
   }
 });
 
@@ -866,18 +897,24 @@ router.post('/clients/:clientId/read', requireAuth, async (req, res) => {
 
 router.get('/clients/:clientId/messages', requireAuth, async (req, res) => {
   try {
-    if (!isConnected || !(await assertOwnedClient(req.user.id, req.params.clientId))) return res.status(404).json({ success: false, message: 'Client not found.' });
-    const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 200);
-    const [{ data, error }, { data: client, error: clientError }] = await Promise.all([
-      supabase.from('telegram_messages').select(TELEGRAM_MESSAGE_COLUMNS)
-        .eq('client_id', req.params.clientId)
-        .order('created_at', { ascending: false })
-        .order('id', { ascending: false })
-        .limit(limit),
-      supabase.from('clients').select('id,name,telegram_chat_id').eq('id', req.params.clientId).eq('user_id', req.user.id).single(),
-    ]);
-    if (error) throw error;
+    if (!isConnected) return res.status(404).json({ success: false, message: 'Client not found.' });
+    // Single ownership + client fetch instead of calling assertOwnedClient and re-fetching the same row.
+    const { data: client, error: clientError } = await supabase
+      .from('clients')
+      .select('id,name,telegram_chat_id')
+      .eq('id', req.params.clientId)
+      .eq('user_id', req.user.id)
+      .maybeSingle();
     if (clientError) throw clientError;
+    if (!client) return res.status(404).json({ success: false, message: 'Client not found.' });
+
+    const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 200);
+    const { data, error } = await supabase.from('telegram_messages').select(TELEGRAM_MESSAGE_COLUMNS)
+      .eq('client_id', req.params.clientId)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(limit);
+    if (error) throw error;
 
     const messages = (data || []).reverse();
 

@@ -94,7 +94,7 @@ router.get('/upcoming', async (req, res) => {
       const ownedClientIds = await getOwnedClientIds(req.user.id);
       const { data, error } = await supabase
         .from('compliance_tasks')
-        .select('*')
+        .select('id,user_id,client_id,title,description,due_date,status,priority,task_type,created_at,updated_at')
         .in('client_id', ownedClientIds.length ? ownedClientIds : ['00000000-0000-0000-0000-000000000000'])
         .lte('due_date', cutoffStr)
         .neq('status', 'Filed')

@@ -8,12 +8,38 @@ const {
 } = require('./resend');
 const { decryptVerificationUrl } = require('./websiteEmailVerification');
 
-const CLAIM_LIMIT = 10;
+const CLAIM_LIMIT = 5;
+const TEMPLATE_CACHE_TTL_MS = 5 * 60_000;
+const TEMPLATE_CACHE_MAX_ENTRIES = 100;
+const emailTemplateCache = new Map(); // templateKey -> { template, expiresAt }
 let polling = false;
 let lastPollFailed = false;
 let lastPollRetryable = true;
 let cleanupFailed = false;
 let cleanupRetryable = true;
+
+function getCachedEmailTemplate(templateKey) {
+  const entry = emailTemplateCache.get(templateKey);
+  if (!entry) return null;
+  if (Date.now() >= entry.expiresAt) {
+    emailTemplateCache.delete(templateKey);
+    return null;
+  }
+  return entry.template;
+}
+
+function setCachedEmailTemplate(templateKey, template) {
+  if (!templateKey || !template) return;
+  if (emailTemplateCache.size >= TEMPLATE_CACHE_MAX_ENTRIES) {
+    const oldest = emailTemplateCache.keys().next().value;
+    if (oldest) emailTemplateCache.delete(oldest);
+  }
+  emailTemplateCache.set(templateKey, { template, expiresAt: Date.now() + TEMPLATE_CACHE_TTL_MS });
+}
+
+function clearEmailTemplateCache() {
+  emailTemplateCache.clear();
+}
 
 async function cleanupExpiredWebsiteVerifications(database = supabase) {
   cleanupFailed = false;
@@ -61,11 +87,16 @@ async function processWebsiteEmailJob(database, job, emailSender) {
       throw new Error('The email outbox record has an invalid recipient address.');
     }
 
-    const { data: template, error: templateError } = await database.from('website_email_templates')
-      .select('subject, html_template, text_template, is_active')
-      .eq('template_key', job.template_key)
-      .maybeSingle();
-    if (templateError) throw templateError;
+    let template = getCachedEmailTemplate(job.template_key);
+    if (!template) {
+      const { data: fetchedTemplate, error: templateError } = await database.from('website_email_templates')
+        .select('subject, html_template, text_template, is_active')
+        .eq('template_key', job.template_key)
+        .maybeSingle();
+      if (templateError) throw templateError;
+      template = fetchedTemplate;
+      if (template && template.is_active) setCachedEmailTemplate(job.template_key, template);
+    }
     if (!template || !template.is_active) throw new Error(`Email template "${job.template_key}" is unavailable.`);
 
     const variables = { ...(job.template_variables || {}) };
@@ -166,4 +197,5 @@ module.exports = {
   processWebsiteEmailJob,
   processWebsiteEmailOutboxBatch,
   renderEmailTemplate,
+  clearEmailTemplateCache,
 };

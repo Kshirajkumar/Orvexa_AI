@@ -110,7 +110,7 @@ router.get('/messages', requireAuth, async (req, res) => {
       if (ownedClientIds.length === 0) {
         return res.json({ success: true, count: 0, source: 'supabase', data: [], nextCursor: null });
       }
-      let query = supabase.from('whatsapp_messages').select('*').in('client_id', ownedClientIds)
+      let query = supabase.from('whatsapp_messages').select('id,user_id,client_id,wa_message_id,direction,from_phone,to_phone,message_type,content,media_vault_path,status,received_at').in('client_id', ownedClientIds)
         .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(limit + 1);
       if (req.query.clientId) query = query.eq('client_id', req.query.clientId);
       if (cursor) query = query.or(`created_at.lt.${cursor.createdAt},and(created_at.eq.${cursor.createdAt},id.lt.${cursor.id})`);

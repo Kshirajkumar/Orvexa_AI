@@ -63,6 +63,7 @@ async function checkExtractionReadiness({
   clamAvBin = '',
   scanClamAv = probeClamAv,
   probeTimeoutMs = 8_000,
+  isCircuitOpen = () => false,
 }) {
   const result = {
     worker: workerReady ? 'ready' : 'unavailable',
@@ -71,6 +72,15 @@ async function checkExtractionReadiness({
     queue: queueEnabled ? 'unavailable' : 'not_required',
     malwareScanner: requireMalwareScan ? 'unavailable' : 'not_required',
   };
+
+  // Short-circuit immediately when the shared PostgREST circuit is open so
+  // readiness checks never pile extra probes onto an unhealthy gateway.
+  if (typeof isCircuitOpen === 'function' && isCircuitOpen()) {
+    return {
+      status: 'unavailable',
+      dependencies: result,
+    };
+  }
 
   const schemaIssues = [];
   if (isConnected && supabase) {

@@ -200,7 +200,7 @@ async function fetchUserProfile(userId, supaUser = null) {
   if (isClientAccount(supaUser)) return null;
   const { data, error } = await supabase
     .from('user_profiles')
-    .select('*')
+    .select('id,full_name,practice_type,membership_no,role,vault_path,onboarding_complete,created_at,updated_at,account_category')
     .eq('id', userId)
     .single();
   if (data) return data;
