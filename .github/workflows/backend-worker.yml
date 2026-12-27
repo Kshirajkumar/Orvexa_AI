@@ -81,12 +81,19 @@ jobs:
 
       - name: Verify extraction worker readiness
         run: |
+          last_response=""
           for attempt in {1..30}; do
-            if curl --fail --silent --show-error http://127.0.0.1:5000/api/v1/health/ready; then
+            response=$(curl --silent --show-error --write-out $'\n%{http_code}' http://127.0.0.1:5000/api/v1/health/ready || true)
+            status="${response##*$'\n'}"
+            body="${response%$'\n'*}"
+            if [[ "$status" == "200" ]]; then
+              echo "$body"
               exit 0
             fi
+            last_response="HTTP $status $body"
             sleep 2
           done
+          echo "Last readiness response: $last_response"
           docker logs orvexa-backend-smoke
           exit 1
 

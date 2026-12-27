@@ -23,8 +23,10 @@ test('verification URLs are encrypted and authenticated before they enter the ou
   const encrypted = encryptVerificationUrl(url);
   assert.notEqual(encrypted, url);
   assert.equal(decryptVerificationUrl(encrypted), url);
-  const replacement = encrypted.endsWith('x') ? 'y' : 'x';
-  assert.throws(() => decryptVerificationUrl(`${encrypted.slice(0, -1)}${replacement}`));
+  const [version, iv, authTag, encodedCiphertext] = encrypted.split('.');
+  const tamperedCiphertext = Buffer.from(encodedCiphertext, 'base64url');
+  tamperedCiphertext[0] ^= 1;
+  assert.throws(() => decryptVerificationUrl(`${version}.${iv}.${authTag}.${tamperedCiphertext.toString('base64url')}`));
 });
 
 test('sendEmail forwards outbox idempotency keys to the Resend SDK', async () => {
