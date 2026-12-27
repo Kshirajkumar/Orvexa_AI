@@ -912,7 +912,7 @@ router.post('/send', requireAuth, async (req, res) => {
     const providerMessageId = `taxflow:${requestId}`;
     const { data: queuedMessage, error: queueError } = await supabase.from('telegram_messages')
       .insert({ client_id: clientId, provider_message_id: providerMessageId, direction: 'outbound', chat_id: String(client.telegram_chat_id), body: redactPortalInviteLinks(message.trim()), delivery_status: 'queued', approved_by: req.user.id, approved_at: new Date().toISOString() })
-      .select('*')
+      .select(TELEGRAM_MESSAGE_COLUMNS)
       .single();
     if (queueError?.code === '23505') return res.status(409).json({ success: false, message: 'This message request has already been processed.' });
     if (queueError) throw queueError;
@@ -923,7 +923,7 @@ router.post('/send', requireAuth, async (req, res) => {
         .update(sentFields)
         .eq('provider_message_id', providerMessageId)
         .eq('direction', 'outbound')
-        .select('*')
+        .select(TELEGRAM_MESSAGE_COLUMNS)
         .single();
       if (updateError) {
         console.error('[Telegram] sent message status persistence failed:', updateError.message);
@@ -959,7 +959,7 @@ router.patch('/clients/:clientId/messages/:messageId', requireAuth, async (req, 
     }
     const { data: existing, error: fetchError } = await supabase
       .from('telegram_messages')
-      .select('*')
+      .select(TELEGRAM_MESSAGE_COLUMNS)
       .eq('id', messageId)
       .eq('client_id', clientId)
       .maybeSingle();
@@ -1007,7 +1007,7 @@ router.patch('/clients/:clientId/messages/:messageId', requireAuth, async (req, 
       .update({ body: redactPortalInviteLinks(trimmed) })
       .eq('id', messageId)
       .eq('client_id', clientId)
-      .select('*')
+      .select(TELEGRAM_MESSAGE_COLUMNS)
       .single();
     if (updateError) throw updateError;
     return res.json({ success: true, data: updated });
@@ -1026,7 +1026,7 @@ router.delete('/clients/:clientId/messages/:messageId', requireAuth, async (req,
     }
     const { data: existing, error: fetchError } = await supabase
       .from('telegram_messages')
-      .select('*')
+      .select(TELEGRAM_MESSAGE_COLUMNS)
       .eq('id', messageId)
       .eq('client_id', clientId)
       .maybeSingle();
@@ -1189,10 +1189,10 @@ router.post('/webhook', express.json({ limit: '2mb' }), async (req, res) => {
       message_type: 'text',
       delivery_status: 'received',
       created_at: createdAt
-    }).select('*').single();
+    }).select('id').single();
     if (error?.code === '23505') {
-      const { data: duplicate, error: duplicateError } = await supabase.from('telegram_messages')
-        .select('*')
+      const { error: duplicateError } = await supabase.from('telegram_messages')
+        .select('id')
         .eq('provider_message_id', `telegram:update:${String(update.update_id || message.message_id)}`)
         .eq('direction', 'inbound')
         .single();
