@@ -28,7 +28,10 @@ function getRequestPath(input) {
 }
 
 function isTransientResponse(response) {
-  return response.status === 429 || response.status === 500 || response.status === 502 || response.status === 503 || response.status === 504;
+  // Cloudflare 521 means the proxy could not connect to its origin. Treat it
+  // as an availability failure so the shared breaker can stop hammering the
+  // Data API while the upstream service is unreachable.
+  return response.status === 429 || response.status === 500 || response.status === 502 || response.status === 503 || response.status === 504 || response.status === 521;
 }
 
 function attachSourceHeader(input, init, source) {

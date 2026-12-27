@@ -8,6 +8,7 @@ test('PostgREST breaker opens after transient failures and allows one recovery p
   let status = 503;
   const circuit = createPostgrestCircuitBreakerFetch({
     now: () => now,
+    random: () => 0.5,
     failureThreshold: 2,
     cooldownMs: 100,
     fetchImpl: async () => { calls += 1; return { status }; },
@@ -17,6 +18,32 @@ test('PostgREST breaker opens after transient failures and allows one recovery p
   await circuit.fetch(url);
   await assert.rejects(circuit.fetch(url), (error) => error.code === 'POSTGREST_CIRCUIT_OPEN');
   assert.equal(calls, 2);
+  now += 100;
+  status = 200;
+  assert.equal((await circuit.fetch(url)).status, 200);
+  assert.equal(circuit.getState().openUntil, 0);
+  assert.equal(calls, 3);
+});
+
+test('PostgREST 521 responses open the circuit and permit one recovery probe', async () => {
+  let now = 1_000;
+  let calls = 0;
+  let status = 521;
+  const circuit = createPostgrestCircuitBreakerFetch({
+    now: () => now,
+    random: () => 0.5,
+    failureThreshold: 2,
+    cooldownMs: 100,
+    fetchImpl: async () => { calls += 1; return { status }; },
+  });
+  const url = 'https://example.supabase.co/rest/v1/extraction_jobs';
+
+  await circuit.fetch(url);
+  await circuit.fetch(url);
+  await assert.rejects(circuit.fetch(url), (error) => error.code === 'POSTGREST_CIRCUIT_OPEN');
+  assert.equal(calls, 2);
+  assert.equal(circuit.getState().consecutiveFailures, 2);
+
   now += 100;
   status = 200;
   assert.equal((await circuit.fetch(url)).status, 200);
