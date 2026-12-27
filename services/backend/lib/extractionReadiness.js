@@ -80,16 +80,28 @@ async function checkExtractionReadiness({
       storageTimer = setTimeout(() => resolve({ data: null, error: new Error('Storage readiness probe timed out.') }), probeTimeoutMs);
       storageTimer.unref?.();
     });
-    const [documents, versions, queue, storage] = await Promise.allSettled([
-      supabase.from('documents_metadata').select('id, extraction_cancel_requested_at, extraction_error', { head: true }).abortSignal(probeSignal).limit(1),
-      supabase.from('extraction_versions').select('id', { head: true }).abortSignal(probeSignal).limit(1),
-      queueEnabled
-        ? supabase.from('extraction_jobs').select('id', { head: true }).abortSignal(probeSignal).limit(1)
-        : Promise.resolve({ error: null }),
-      bucketName
-        ? Promise.race([supabase.storage.getBucket(bucketName), storageTimeout]).finally(() => clearTimeout(storageTimer))
-        : Promise.resolve({ error: new Error('Storage bucket is not configured.') }),
-    ]);
+    let probeTimer;
+    const probeDeadline = new Promise((resolve) => {
+      probeTimer = setTimeout(() => resolve(null), probeTimeoutMs);
+    });
+    const probes = await Promise.race([
+      Promise.allSettled([
+        supabase.from('documents_metadata').select('id, extraction_cancel_requested_at, extraction_error', { head: true }).abortSignal(probeSignal).limit(1),
+        supabase.from('extraction_versions').select('id', { head: true }).abortSignal(probeSignal).limit(1),
+        queueEnabled
+          ? supabase.from('extraction_jobs').select('id', { head: true }).abortSignal(probeSignal).limit(1)
+          : Promise.resolve({ error: null }),
+        bucketName
+          ? Promise.race([supabase.storage.getBucket(bucketName), storageTimeout]).finally(() => clearTimeout(storageTimer))
+          : Promise.resolve({ error: new Error('Storage bucket is not configured.') }),
+      ]),
+      probeDeadline,
+    ]).finally(() => clearTimeout(probeTimer));
+    if (!probes) return {
+      status: 'unavailable',
+      dependencies: result,
+    };
+    const [documents, versions, queue, storage] = probes;
     if (documents.status === 'fulfilled' && documents.value?.error) {
       schemaIssues.push(`documents_metadata:${documents.value.error.code || 'error'}`);
     }
