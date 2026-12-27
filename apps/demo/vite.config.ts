@@ -1,0 +1,32 @@
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({
+  plugins: [react()],
+  server: {
+    port: 5174,
+    strictPort: true,
+    watch: {
+      ignored: ['**/src-tauri/**'],
+    },
+  },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const normalizedId = id.split(String.fromCharCode(92)).join('/');
+          if (normalizedId.includes('/node_modules/')) return 'vendor';
+
+          const pagePath = normalizedId.split('/src/pages/')[1];
+          if (pagePath?.endsWith('.tsx')) {
+            const pageName = pagePath.slice(0, -4).replace(/Page$/, '').toLowerCase();
+            return `page-${pageName}`;
+          }
+
+          if (normalizedId.includes('/src/components/')) return 'components';
+          return undefined;
+        },
+      },
+    },
+  },
+});

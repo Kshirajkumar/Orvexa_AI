@@ -63,7 +63,7 @@ class CliRoutingTests(unittest.TestCase):
             input_path = Path(tmp.name)
 
         try:
-            with patch("extraction_worker.cli.extract_digital_pdf", return_value=([], "")), patch(
+            with patch.dict(os.environ, {"ORVEXA_OCR_ENABLED": "true"}), patch("extraction_worker.cli.extract_digital_pdf", return_value=([], "")), patch(
                 "extraction_worker.cli.extract_ocr", return_value=([], "")
             ) as ocr:
                 result = run_extraction(
@@ -78,6 +78,28 @@ class CliRoutingTests(unittest.TestCase):
 
             self.assertEqual(result["classification"]["route_tier"], "tier2_ocr")
             ocr.assert_called_once()
+        finally:
+            input_path.unlink(missing_ok=True)
+
+    def test_ocr_tier_fails_closed_when_worker_has_no_ocr_capacity_flag(self) -> None:
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+            tmp.write(b"\x89PNG\r\n\x1a\n")
+            input_path = Path(tmp.name)
+        try:
+            with patch.dict(os.environ, {"ORVEXA_OCR_ENABLED": "false"}), patch(
+                "extraction_worker.cli.extract_ocr"
+            ) as ocr:
+                result = run_extraction(
+                    input_path,
+                    doc_id="doc_scan_disabled",
+                    client_id="client_1",
+                    firm_id="firm_1",
+                    fy="2025-26",
+                    ay="2026-27",
+                )
+            self.assertEqual(result["pipeline_state"], "FAILED")
+            self.assertEqual(result["error"]["code"], "OCR_DISABLED_ON_CURRENT_WORKER")
+            ocr.assert_not_called()
         finally:
             input_path.unlink(missing_ok=True)
 
@@ -113,7 +135,7 @@ class CliRoutingTests(unittest.TestCase):
             input_path = Path(tmp.name)
 
         try:
-            with patch("extraction_worker.cli.extract_ocr", return_value=([], "Unique Identification Authority of India UIDAI")):
+            with patch.dict(os.environ, {"ORVEXA_OCR_ENABLED": "true"}), patch("extraction_worker.cli.extract_ocr", return_value=([], "Unique Identification Authority of India UIDAI")):
                 result = run_extraction(
                     input_path,
                     doc_id="doc_aadhaar",

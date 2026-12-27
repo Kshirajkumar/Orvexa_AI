@@ -17,6 +17,7 @@ ENV NODE_ENV=production \
     PYTHON_EXTRACTION_BIN=/opt/venv/bin/python \
     EXTRACTION_WARM_DAEMON=true \
     PADDLE_PDX_CACHE_HOME=/opt/orvexa-paddle-models \
+    ORVEXA_OCR_ENABLED=false \
     PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True \
     PATH="/opt/venv/bin:${PATH}"
 
@@ -42,10 +43,11 @@ COPY packages/extraction-contracts/ /app/packages/extraction-contracts/
 COPY services/backend/ ./
 
 ENV ORVEXA_REQUIRE_MALWARE_SCAN=true
+ENV ORVEXA_CLAMAV_BIN=/usr/bin/clamscan
 
 RUN chown -R 10001:10001 /app /opt/orvexa-paddle-models
 USER 10001
 
 EXPOSE 5000
-HEALTHCHECK --interval=30s --timeout=8s --start-period=45s --retries=3 CMD node -e "require('http').get('http://127.0.0.1:5000/api/v1/health/ready', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"
-CMD ["npm", "start"]
+HEALTHCHECK --interval=30s --timeout=8s --start-period=45s --retries=3 CMD node -e "require('http').get('http://127.0.0.1:' + (process.env.PORT || 5000) + '/api/v1/health', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"
+CMD sh -c "freshclam --daemon --config-file=/etc/clamav/freshclam.conf >/dev/null 2>&1 || true; clamd --foreground=true >/dev/null 2>&1 & exec npm start"

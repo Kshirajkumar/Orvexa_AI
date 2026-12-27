@@ -12,7 +12,7 @@ import os
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 from .. import PIPELINE_VERSION
 from ..models import CanonicalRecord, SourceDimensions, SourceLocation, ValidationEntry
@@ -58,24 +58,32 @@ def render_pdf_pages(
     data: bytes,
     password: Optional[str] = None,
     page_numbers: Optional[set[int]] = None,
-) -> list[tuple[int, bytes, int, int]]:
-    """Render selected (or all) PDF pages to PNG bytes using pypdfium2."""
+) -> Iterator[tuple[int, bytes, int, int]]:
+    """Lazily render selected PDF pages so image buffers are bounded to one page."""
     try:
         import pypdfium2 as pdfium  # type: ignore
     except ImportError as exc:
         raise RuntimeError("pypdfium2 is required for scanned PDF rendering.") from exc
 
     pdf = pdfium.PdfDocument(data, password=password)
-    pages: list[tuple[int, bytes, int, int]] = []
-    for idx, page in enumerate(pdf, start=1):
-        if page_numbers is not None and idx not in page_numbers:
-            continue
-        bitmap = page.render(scale=2.5)
-        pil_img = bitmap.to_pil()
-        buf = io.BytesIO()
-        pil_img.save(buf, format="PNG")
-        pages.append((idx, buf.getvalue(), pil_img.width, pil_img.height))
-    return pages
+    try:
+        for idx, page in enumerate(pdf, start=1):
+            if page_numbers is not None and idx not in page_numbers:
+                page.close()
+                continue
+            bitmap = page.render(scale=2.5)
+            pil_img = bitmap.to_pil()
+            try:
+                buf = io.BytesIO()
+                pil_img.save(buf, format="PNG")
+                rendered = (idx, buf.getvalue(), pil_img.width, pil_img.height)
+            finally:
+                pil_img.close()
+                bitmap.close()
+                page.close()
+            yield rendered
+    finally:
+        pdf.close()
 
 
 class PaddleEnginePool:
@@ -183,7 +191,7 @@ PaddleRunnerFn = Callable[[bytes, bool], tuple[list[dict[str, Any]], str, float]
 
 
 def extract_paddle_pages(
-    pages: list[tuple[int, bytes, int, int]],
+    pages: Iterable[tuple[int, bytes, int, int]],
     *,
     doc_id: str,
     client_id: str,
@@ -200,112 +208,116 @@ def extract_paddle_pages(
     all_records: list[CanonicalRecord] = []
     all_texts: list[str] = []
 
-    for page_num, png_bytes, width, height in pages:
-        ok_dim, dim_reason = check_image_dimensions(width, height)
-        if not ok_dim:
-            all_records.append(
-                CanonicalRecord(
-                    doc_id=doc_id,
-                    doc_type=doc_type,
-                    client_id=client_id,
-                    firm_id=firm_id,
-                    fy=fy,
-                    ay=ay,
-                    field=f"page_{page_num}_readability",
-                    value="LOW_RESOLUTION",
-                    raw_value=f"{width}x{height}",
-                    currency=None,
-                    source=SourceLocation(
-                        page=page_num,
-                        bbox=None,
-                        text=dim_reason,
-                        source_dimensions=SourceDimensions(width=float(width), height=float(height), unit="px"),
-                    ),
-                    method="paddleocr",
-                    engine_version=ENGINE_VERSION,
-                    pipeline_version=PIPELINE_VERSION,
-                    validation=[ValidationEntry(rule="image_resolution", status="fail", message=dim_reason)],
-                    status="NEEDS_REVIEW",
+    try:
+          for page_num, png_bytes, width, height in pages:
+            ok_dim, dim_reason = check_image_dimensions(width, height)
+            if not ok_dim:
+                all_records.append(
+                    CanonicalRecord(
+                        doc_id=doc_id,
+                        doc_type=doc_type,
+                        client_id=client_id,
+                        firm_id=firm_id,
+                        fy=fy,
+                        ay=ay,
+                        field=f"page_{page_num}_readability",
+                        value="LOW_RESOLUTION",
+                        raw_value=f"{width}x{height}",
+                        currency=None,
+                        source=SourceLocation(
+                            page=page_num,
+                            bbox=None,
+                            text=dim_reason,
+                            source_dimensions=SourceDimensions(width=float(width), height=float(height), unit="px"),
+                        ),
+                        method="paddleocr",
+                        engine_version=ENGINE_VERSION,
+                        pipeline_version=PIPELINE_VERSION,
+                        validation=[ValidationEntry(rule="image_resolution", status="fail", message=dim_reason)],
+                        status="NEEDS_REVIEW",
+                    )
                 )
-            )
-            continue
+                continue
 
-        lines, page_text, mean_conf = runner(png_bytes, False)
-        page_records = map_text_to_canonical_records(
-            text=page_text,
-            lines=lines,
-            page=page_num,
-            width=float(width),
-            height=float(height),
-            unit="px",
-            page_rotation=0,
-            doc_id=doc_id,
-            doc_type=doc_type,
-            client_id=client_id,
-            firm_id=firm_id,
-            fy=fy,
-            ay=ay,
-            method="paddleocr",
-            engine_version=ENGINE_VERSION,
-        )
-
-        # Selective escalation to PaddleOCR-VL-1.8 only on low-confidence or unmapped pages
-        if vl_enabled and (mean_conf < LOW_OCR_CONFIDENCE_THRESHOLD or not page_records):
-            vl_lines, vl_text, vl_conf = runner(png_bytes, True)
-            if vl_text.strip() and (vl_conf > mean_conf or len(vl_text) > len(page_text)):
-                vl_records = map_text_to_canonical_records(
-                    text=vl_text,
-                    lines=vl_lines,
-                    page=page_num,
-                    width=float(width),
-                    height=float(height),
-                    unit="px",
-                    page_rotation=0,
-                    doc_id=doc_id,
-                    doc_type=doc_type,
-                    client_id=client_id,
-                    firm_id=firm_id,
-                    fy=fy,
-                    ay=ay,
-                    method="paddleocr_vl",
-                    engine_version="paddleocr-vl@1.8",
-                )
-                if len(vl_records) >= len(page_records):
-                    page_records = vl_records
-                    page_text = vl_text
-                    mean_conf = vl_conf
-
-        all_texts.append(page_text)
-        all_records.extend(page_records)
-
-        if mean_conf < LOW_OCR_CONFIDENCE_THRESHOLD and page_text.strip():
-            all_records.append(
-                CanonicalRecord(
-                    doc_id=doc_id,
-                    doc_type=doc_type,
-                    client_id=client_id,
-                    firm_id=firm_id,
-                    fy=fy,
-                    ay=ay,
-                    field=f"page_{page_num}_readability",
-                    value="LOW_CONFIDENCE",
-                    raw_value=str(mean_conf),
-                    currency=None,
-                    ocr_confidence=mean_conf,
-                    source=SourceLocation(
-                        page=page_num,
-                        bbox=None,
-                        text=f"Mean PaddleOCR confidence {mean_conf:.2f} below {LOW_OCR_CONFIDENCE_THRESHOLD:.2f}",
-                        source_dimensions=SourceDimensions(width=float(width), height=float(height), unit="px"),
-                    ),
-                    method="paddleocr",
-                    engine_version=ENGINE_VERSION,
-                    pipeline_version=PIPELINE_VERSION,
-                    validation=[ValidationEntry(rule="ocr_confidence", status="warn", message=f"Low OCR confidence ({mean_conf:.2f})")],
-                    status="NEEDS_REVIEW",
-                )
+            lines, page_text, mean_conf = runner(png_bytes, False)
+            page_records = map_text_to_canonical_records(
+                text=page_text,
+                lines=lines,
+                page=page_num,
+                width=float(width),
+                height=float(height),
+                unit="px",
+                page_rotation=0,
+                doc_id=doc_id,
+                doc_type=doc_type,
+                client_id=client_id,
+                firm_id=firm_id,
+                fy=fy,
+                ay=ay,
+                method="paddleocr",
+                engine_version=ENGINE_VERSION,
             )
 
+            # Selective escalation to PaddleOCR-VL-1.8 only on low-confidence or unmapped pages
+            if vl_enabled and (mean_conf < LOW_OCR_CONFIDENCE_THRESHOLD or not page_records):
+                vl_lines, vl_text, vl_conf = runner(png_bytes, True)
+                if vl_text.strip() and (vl_conf > mean_conf or len(vl_text) > len(page_text)):
+                    vl_records = map_text_to_canonical_records(
+                        text=vl_text,
+                        lines=vl_lines,
+                        page=page_num,
+                        width=float(width),
+                        height=float(height),
+                        unit="px",
+                        page_rotation=0,
+                        doc_id=doc_id,
+                        doc_type=doc_type,
+                        client_id=client_id,
+                        firm_id=firm_id,
+                        fy=fy,
+                        ay=ay,
+                        method="paddleocr_vl",
+                        engine_version="paddleocr-vl@1.8",
+                    )
+                    if len(vl_records) >= len(page_records):
+                        page_records = vl_records
+                        page_text = vl_text
+                        mean_conf = vl_conf
+
+            all_texts.append(page_text)
+            all_records.extend(page_records)
+
+            if mean_conf < LOW_OCR_CONFIDENCE_THRESHOLD and page_text.strip():
+                all_records.append(
+                    CanonicalRecord(
+                        doc_id=doc_id,
+                        doc_type=doc_type,
+                        client_id=client_id,
+                        firm_id=firm_id,
+                        fy=fy,
+                        ay=ay,
+                        field=f"page_{page_num}_readability",
+                        value="LOW_CONFIDENCE",
+                        raw_value=str(mean_conf),
+                        currency=None,
+                        ocr_confidence=mean_conf,
+                        source=SourceLocation(
+                            page=page_num,
+                            bbox=None,
+                            text=f"Mean PaddleOCR confidence {mean_conf:.2f} below {LOW_OCR_CONFIDENCE_THRESHOLD:.2f}",
+                            source_dimensions=SourceDimensions(width=float(width), height=float(height), unit="px"),
+                        ),
+                        method="paddleocr",
+                        engine_version=ENGINE_VERSION,
+                        pipeline_version=PIPELINE_VERSION,
+                        validation=[ValidationEntry(rule="ocr_confidence", status="warn", message=f"Low OCR confidence ({mean_conf:.2f})")],
+                        status="NEEDS_REVIEW",
+                    )
+                )
+    finally:
+        close_pages = getattr(pages, "close", None)
+        if callable(close_pages):
+            close_pages()
     return all_records, "\n".join(all_texts)
 
 
@@ -321,7 +333,7 @@ def extract_ocr(
     doc_type: str,
     password: Optional[str] = None,
     paddle_runner: Optional[PaddleRunnerFn] = None,
-    pdf_renderer: Optional[Callable[[bytes, Optional[str]], list[tuple[int, bytes, int, int]]]] = None,
+    pdf_renderer: Optional[Callable[[bytes, Optional[str]], Iterable[tuple[int, bytes, int, int]]]] = None,
 ) -> tuple[list[CanonicalRecord], str]:
     """Run Tier 2 PaddleOCR on an image or scanned PDF."""
     if mime == "application/pdf":

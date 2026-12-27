@@ -16,13 +16,13 @@
 
 const express = require('express');
 const crypto = require('node:crypto');
-const { createClient } = require('@supabase/supabase-js');
 const router = express.Router();
-const { supabase, isConnected, SUPABASE_SERVER_KEY } = require('../db/supabase');
+const { supabase, isConnected, SUPABASE_SERVER_KEY, createEphemeralAuthClient } = require('../db/supabase');
 const { ACCOUNT_ROLE, getAccountRole, isClientAccount } = require('../lib/accountRoles');
 const { requireAuth, invalidateAuthTokenCache } = require('../middleware/requireAuth');
 const { deleteAccountStorage, deleteAccountVaultSecrets, purgeAccountCompletely } = require('../lib/accountDeletion');
 const { isResendConfigured, getResendConfigurationIssue, sendEmailVerificationCode } = require('../lib/resend');
+const logger = require('../lib/logger');
 const ALLOWED_PRACTICE_TYPES = new Set(['Chartered Accountant (CA)', 'Individual']);
 const ACCOUNT_DELETE_CONFIRMATION = 'DELETE MY ACCOUNT';
 const ACCOUNT_DELETE_CHALLENGE_LIFETIME_SECONDS = 5 * 60;
@@ -456,13 +456,30 @@ router.post('/login', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Email and password are required.' });
     }
 
-    // Attempt password-based sign-in directly (no admin listUsers enumeration).
-    const { data: supaAuth, error: supaErr } = await supabase.auth.signInWithPassword({
+    const authClient = createEphemeralAuthClient({ preferPublishable: true });
+    if (!authClient) {
+      return res.status(503).json({
+        success: false,
+        message: 'Cloud database is not connected. Please check the server configuration (SUPABASE_URL and SUPABASE_SECRET_KEY).'
+      });
+    }
+
+    // Attempt password-based sign-in on an ephemeral client so the shared
+    // service_role `supabase` singleton is never tainted by a user JWT.
+    const { data: supaAuth, error: supaErr } = await authClient.auth.signInWithPassword({
       email: cleanEmail,
       password
     });
 
     if (supaErr || !supaAuth?.session) {
+      if (Number(supaErr?.status) >= 500 && Number(supaErr?.status) <= 599) {
+        return res.status(503).json({
+          success: false,
+          retryable: true,
+          message: 'Sign-in is temporarily unavailable. Please try again shortly.'
+        });
+      }
+
       recordFailedAttempt(rateKey);
       const updated = checkRateLimit(rateKey);
 
@@ -510,7 +527,15 @@ router.post('/refresh', async (req, res) => {
   }
 
   try {
-    const { data: refreshed, error } = await supabase.auth.refreshSession({
+    const authClient = createEphemeralAuthClient({ preferPublishable: true });
+    if (!authClient) {
+      return res.status(503).json({
+        success: false,
+        message: 'Cloud database is not connected. Please check the server configuration (SUPABASE_URL and SUPABASE_SECRET_KEY).'
+      });
+    }
+
+    const { data: refreshed, error } = await authClient.auth.refreshSession({
       refresh_token: refreshToken
     });
 
@@ -550,12 +575,26 @@ router.post('/forgot-password', async (req, res) => {
   const resetRedirectTo = String(
     process.env.PASSWORD_RESET_REDIRECT_URL || 'https://www.getorvexa.in/reset-password'
   ).trim();
-  const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
-    redirectTo: resetRedirectTo
-  });
+  let resetError = null;
+  try {
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
+      redirectTo: resetRedirectTo
+    });
+    resetError = error;
+  } catch (error) {
+    resetError = error;
+  }
 
-  if (error) {
-    console.warn('[AUTH] Password reset error:', error.message);
+  if (resetError) {
+    const errorCode = typeof resetError.code === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(resetError.code)
+      ? resetError.code
+      : undefined;
+    logger.warn('AUTH', 'password reset provider error', {
+      errorCode,
+      httpStatus: Number.isInteger(resetError.status) ? resetError.status : undefined,
+      errorKind: resetError instanceof Error ? resetError.name : 'provider_error',
+      messageAvailable: typeof resetError.message === 'string' && resetError.message.trim().length > 0
+    });
   }
 
   // Always return success to avoid user enumeration
@@ -585,14 +624,8 @@ router.post('/delete-account/verify', requireAuth, async (req, res) => {
     });
   }
 
-  // Use a low-privilege key for password verification when available.
-  const isKeyValid = (key) => typeof key === 'string' && key.trim().length > 20 && !key.trim().startsWith('your_') && !key.trim().includes('placeholder');
-  const authKey = [
-    process.env.SUPABASE_PUBLISHABLE_KEY,
-    process.env.SUPABASE_SECRET_KEY
-  ].find(isKeyValid);
-
-  if (!process.env.SUPABASE_URL || !authKey) {
+  const authClient = createEphemeralAuthClient({ preferPublishable: true });
+  if (!authClient) {
     return res.status(503).json({
       success: false,
       message: 'Secure password verification is not configured. Ask your administrator to configure the Supabase keys on the backend.'
@@ -600,9 +633,6 @@ router.post('/delete-account/verify', requireAuth, async (req, res) => {
   }
 
   try {
-    const authClient = createClient(process.env.SUPABASE_URL, authKey, {
-      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
-    });
     const { data, error } = await authClient.auth.signInWithPassword({
       email: req.user.email,
       password

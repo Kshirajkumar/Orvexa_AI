@@ -1,6 +1,6 @@
 const { supabase } = require('../db/supabase');
 
-const OWNERSHIP_CACHE_TTL_MS = 30_000;
+const OWNERSHIP_CACHE_TTL_MS = 5_000;
 const OWNERSHIP_CACHE_MAX_USERS = 2_000;
 const ownedClientsCache = new Map();
 

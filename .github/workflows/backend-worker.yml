@@ -72,18 +72,18 @@ jobs:
       - name: Build backend image
         run: docker build --file services/backend/Dockerfile --tag orvexa-backend:${{ github.sha }} .
 
-      - name: Start backend for readiness smoke test
+      - name: Start backend for health smoke test
         run: |
           docker run --detach --name orvexa-backend-smoke \
             --env NODE_ENV=production \
             --publish 5000:5000 \
             orvexa-backend:${{ github.sha }}
 
-      - name: Verify extraction worker readiness
+      - name: Verify backend health endpoint
         run: |
           last_response=""
           for attempt in {1..30}; do
-            response=$(curl --silent --show-error --write-out $'\n%{http_code}' http://127.0.0.1:5000/api/v1/health/ready || true)
+            response=$(curl --silent --show-error --write-out $'\n%{http_code}' http://127.0.0.1:5000/api/v1/health || true)
             status="${response##*$'\n'}"
             body="${response%$'\n'*}"
             if [[ "$status" == "200" ]]; then

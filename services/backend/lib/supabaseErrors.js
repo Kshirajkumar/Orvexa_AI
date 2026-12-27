@@ -19,4 +19,77 @@ function getSupabaseConfigurationMessage(error, resource) {
   return null;
 }
 
-module.exports = { getSupabaseConfigurationMessage, FRIENDLY_BACKEND_CONNECTING_MESSAGE };
+/**
+ * Classify Supabase/PostgREST errors for durable extraction review session routes
+ * into a structured HTTP status, machine-readable code, retryable flag, and safe message.
+ */
+function classifyReviewSessionError(error, fallbackMessage) {
+  const code = String(error?.code || '').toUpperCase();
+  const message = String(error?.message || '').toLowerCase();
+
+  if (code === '42501' || /permission denied|not enough privileges|insufficient privilege/.test(message)) {
+    return {
+      status: 503,
+      code: 'REVIEW_SESSION_PERMISSION_ERROR',
+      retryable: false,
+      message: 'Durable review sessions are temporarily unavailable due to a server permission configuration issue. Your cloud documents remain unchanged.',
+    };
+  }
+
+  if (
+    code === 'PGRST205'
+    || code === 'PGRST204'
+    || code === 'PGRST202'
+    || code === '42P01'
+    || code === '42883'
+    || code === '42703'
+    || /could not find the (table|function|column)|relation .* does not exist|function .* does not exist/.test(message)
+  ) {
+    return {
+      status: 503,
+      code: 'REVIEW_SESSION_SCHEMA_UNAVAILABLE',
+      retryable: false,
+      message: 'Durable review sessions require a pending database update on the server. Your cloud documents remain unchanged.',
+    };
+  }
+
+  if (code === 'P0002') {
+    return {
+      status: 404,
+      code: 'REVIEW_SESSION_NOT_FOUND',
+      retryable: false,
+      message: error?.message || 'Active review session not found.',
+    };
+  }
+
+  if (code === '22023') {
+    return {
+      status: 409,
+      code: 'REVIEW_SESSION_INVALID_STATE',
+      retryable: false,
+      message: error?.message || 'The review session state is invalid.',
+    };
+  }
+
+  if (code === '23505') {
+    return {
+      status: 409,
+      code: 'ACTIVE_REVIEW_SESSION',
+      retryable: false,
+      message: 'Finish or cancel the active review session before starting another client queue.',
+    };
+  }
+
+  return {
+    status: Number.isInteger(error?.status) ? error.status : 503,
+    code: 'REVIEW_SESSION_TEMP_UNAVAILABLE',
+    retryable: true,
+    message: fallbackMessage,
+  };
+}
+
+module.exports = {
+  getSupabaseConfigurationMessage,
+  FRIENDLY_BACKEND_CONNECTING_MESSAGE,
+  classifyReviewSessionError,
+};

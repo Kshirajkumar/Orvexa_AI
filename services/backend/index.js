@@ -40,10 +40,45 @@ const { captureWhatsAppWebhookBody } = require('./lib/whatsappWebhookSecurity');
 const { getRequestAttribution } = require('./lib/requestAttribution');
 const { corsOptions } = require('./lib/corsPolicy');
 const logger = require('./lib/logger');
-const { checkPythonExtractionWorker } = require('./lib/pythonExtractionBridge');
+const { createDefaultBackgroundWorkerScheduler } = require('./lib/backgroundWorkerScheduler');
+const { createHttpMetrics } = require('./lib/httpMetrics');
+const { runWithSupabaseSource, startSourceMetricsReporter, stopSourceMetricsReporter } = require('./lib/supabaseSourceAttribution');
+const { checkPythonExtractionWorker, getPythonWorkerConfiguration, stopWarmWorkerDaemon } = require('./lib/pythonExtractionBridge');
+const { checkExtractionReadiness, createReadinessCache } = require('./lib/extractionReadiness');
+const { getStorageBucket } = require('./lib/documentStorage');
+const {
+  getKeepAliveStatus,
+  keepAliveActivityMiddleware,
+  startKeepAliveWorker,
+  stopKeepAliveWorker
+} = require('./lib/keepAliveWorker');
+
+const initialExtractionReadiness = {
+  status: 'unavailable',
+  dependencies: {
+    worker: 'unavailable',
+    database: 'unavailable',
+    storage: 'unavailable',
+    queue: process.env.EXTRACTION_ASYNC_ENABLED === 'true' ? 'unavailable' : 'not_required',
+    malwareScanner: process.env.ORVEXA_REQUIRE_MALWARE_SCAN === 'true' ? 'unavailable' : 'not_required',
+  },
+};
+const extractionReadinessCache = createReadinessCache(async () => {
+  return checkExtractionReadiness({
+    supabase,
+    isConnected,
+    workerReady: getPythonWorkerConfiguration().status === 'configured',
+    bucketName: getStorageBucket(),
+    queueEnabled: process.env.EXTRACTION_ASYNC_ENABLED === 'true',
+    requireMalwareScan: process.env.ORVEXA_REQUIRE_MALWARE_SCAN === 'true',
+    clamAvBin: process.env.ORVEXA_CLAMAV_BIN || '',
+  });
+}, { intervalMs: 60_000, initialResult: initialExtractionReadiness });
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+const httpMetrics = createHttpMetrics();
+let backgroundWorkerScheduler = null;
 const DEFAULT_BODY_LIMIT = '1mb';
 
 // ─── Middleware ────────────────────────────────────────────────
@@ -60,19 +95,34 @@ app.use((_req, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();
 });
+app.use(keepAliveActivityMiddleware);
 app.use(cors(corsOptions));
 app.use('/api/v1/public/website', express.json({ limit: '64kb' }));
 // Authenticate large-payload routes before parsing >1 MB JSON bodies so
 // unauthenticated callers cannot force 25 MB / 5 MB buffering.
-app.use('/api/v1/documents', requireAuth, express.json({ limit: '25mb' }));
+app.use('/api/v1/documents', requireAuth, express.json({ limit: '30mb' }));
 app.use('/api/v1/telegram', express.json({ limit: '2mb' }));
 app.use('/telegram', express.json({ limit: '2mb' }));
 app.use(express.json({ limit: DEFAULT_BODY_LIMIT, verify: captureWhatsAppWebhookBody }));
 app.use(express.urlencoded({ extended: false, limit: '100kb' }));
 
+app.use((req, _res, next) => {
+  const path = req.path;
+  const source = path.includes('/telegram/unread') ? 'route:telegram-unread'
+    : path.startsWith('/api/v1/clients') ? 'route:clients'
+      : path.startsWith('/api/v1/documents') ? 'route:documents'
+        : path.startsWith('/api/v1/deadlines') ? 'route:deadlines'
+          : path.startsWith('/api/v1/extraction') ? 'route:extraction'
+            : path === '/api/v1/health/ready' ? 'health:readiness' : 'backend:default';
+  runWithSupabaseSource(source, next);
+});
+
 // Request logger
 app.use((req, res, next) => {
   const startedAt = Date.now();
+  const requestId = crypto.randomUUID();
+  req.requestId = requestId;
+  res.setHeader('x-request-id', requestId);
   const requestPath = (req.originalUrl || req.url || req.path || '/').split('?')[0];
   const attribution = getRequestAttribution(req);
   res.on('finish', () => {
@@ -80,8 +130,10 @@ app.use((req, res, next) => {
     logger[level]('HTTP', `${req.method} ${requestPath}`, {
       status: res.statusCode,
       durationMs: Date.now() - startedAt,
+      requestId,
       ...attribution
     });
+    httpMetrics.record({ path: requestPath, status: res.statusCode, durationMs: Date.now() - startedAt });
   });
   next();
 });
@@ -125,14 +177,14 @@ app.get('/api/v1/health', (_req, res) => {
   res.json({ status: 'ok', service: 'Orvexa Backend API' });
 });
 
-// Readiness verifies the dependency required by document extraction without exposing ops data.
-app.get('/api/v1/health/ready', async (_req, res) => {
-  const extractionWorker = await checkPythonExtractionWorker();
-  const ready = extractionWorker.status === 'ready';
+// Readiness is refreshed out of band so diagnostics never block the API or platform probes.
+app.get('/api/v1/health/ready', (_req, res) => {
+  const readiness = extractionReadinessCache.get();
+  const ready = readiness.status === 'ready';
   res.status(ready ? 200 : 503).json({
     status: ready ? 'ok' : 'not_ready',
     service: 'Orvexa Backend API',
-    extractionWorker: { status: extractionWorker.status, code: extractionWorker.code || null },
+    dependencies: readiness.dependencies,
   });
 });
 
@@ -199,6 +251,7 @@ app.get('/api/v1/health/detailed', requireOpsToken, async (_req, res) => {
       migration: 'document_lifecycle.sql'
     },
     extractionWorker,
+    keepAlive: getKeepAliveStatus(),
     ai: {
       provider: 'Google Gemini',
       model: process.env.GEMINI_MODEL || 'gemini-1.5-flash',
@@ -224,6 +277,7 @@ app.get('/api/v1/health/detailed', requireOpsToken, async (_req, res) => {
       'POST /api/v1/documents/:id/verify',
       'POST /api/v1/extraction/process',
       'GET  /api/v1/extraction/jobs/:jobId',
+      'POST /api/v1/extraction/jobs/:jobId/retry',
       'GET  /api/v1/extraction/reconciliation/:clientId',
       'GET  /api/v1/extraction/pending',
       'GET  /api/v1/extraction/ai-usage',
@@ -279,7 +333,7 @@ app.use((err, req, res, _next) => {
 });
 
 // ─── Start Server ─────────────────────────────────────────────
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   logger.info('SERVER', 'Orvexa backend started', {
     url: `http://localhost:${PORT}`,
     mode: process.env.NODE_ENV || 'development',
@@ -287,17 +341,57 @@ app.listen(PORT, () => {
     storage: process.env.SUPABASE_STORAGE_BUCKET ? 'configured' : 'not_configured'
   });
   logger.info('SERVER', 'health endpoint ready', { path: '/api/v1/health' });
+  startSourceMetricsReporter();
+  extractionReadinessCache.refresh();
   telegramRouter.configureWebhook().catch((error) => {
     logger.error('TELEGRAM', 'webhook auto-configuration failed', { error });
   });
   if (process.env.RUN_WORKERS !== 'false') {
-    require('./lib/telegramScheduleWorker').startTelegramScheduleWorker();
-    require('./lib/storageCleanupWorker').startStorageCleanupWorker();
-    require('./lib/websiteEmailOutboxWorker').startWebsiteEmailOutboxWorker();
-    if (process.env.EXTRACTION_ASYNC_ENABLED === 'true') {
-      require('./lib/extractionQueueWorker').startExtractionQueueWorker();
-    }
+    backgroundWorkerScheduler = createDefaultBackgroundWorkerScheduler();
+    backgroundWorkerScheduler.start();
   } else {
     logger.info('SERVER', 'background workers disabled on web process (RUN_WORKERS=false)');
   }
+  startKeepAliveWorker();
+});
+
+server.on('close', stopKeepAliveWorker);
+
+let shuttingDown = false;
+function stopWorker(name, stop) {
+  try {
+    stop();
+  } catch (error) {
+    logger.error('SERVER', `Could not stop ${name} cleanly`, { error });
+  }
+}
+
+function shutdown(signal, exitCode = 0) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info('SERVER', `Received ${signal}; stopping background workers.`);
+  stopWorker('keep-alive worker', () => require('./lib/keepAliveWorker').stopKeepAliveWorker?.());
+  stopWorker('shared background worker scheduler', () => backgroundWorkerScheduler?.stop());
+  stopWorker('Supabase source metrics reporter', stopSourceMetricsReporter);
+  stopWorker('warm Python extraction daemon', stopWarmWorkerDaemon);
+  server.close((error) => {
+    if (error) {
+      logger.error('SERVER', 'HTTP server did not close cleanly', { error });
+      process.exit(1);
+      return;
+    }
+    process.exit(exitCode);
+  });
+  setTimeout(() => process.exit(1), 10_000).unref();
+}
+
+process.once('SIGTERM', () => shutdown('SIGTERM'));
+process.once('SIGINT', () => shutdown('SIGINT'));
+process.once('unhandledRejection', (reason) => {
+  logger.error('SERVER', 'Unhandled promise rejection; initiating shutdown', { error: reason });
+  shutdown('unhandledRejection', 1);
+});
+process.once('uncaughtException', (error) => {
+  logger.error('SERVER', 'Uncaught exception; initiating shutdown', { error });
+  shutdown('uncaughtException', 1);
 });

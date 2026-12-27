@@ -53,7 +53,12 @@ def _worker_error(exc: Exception, *, doc_id: str, client_id: str, firm_id: str, 
         "fy": fy,
         "ay": ay,
         "pipeline_state": "FAILED_RETRYABLE" if code == "TEMPORARY_ENGINE_FAILURE" else "FAILED",
-        "error": {"code": code, "message": safe_messages[code], "retryable": code == "TEMPORARY_ENGINE_FAILURE"},
+        "error": {
+            "code": code,
+            "message": safe_messages[code],
+            "retryable": code == "TEMPORARY_ENGINE_FAILURE",
+            "exception_type": type(exc).__name__,
+        },
         "records": [],
     }
 
@@ -244,6 +249,25 @@ def run_extraction(
         records = pdf_records
         pipeline_state = "EXTRACTED"
     elif classification.route_tier == "tier2_ocr":
+        if os.environ.get("ORVEXA_OCR_ENABLED", "false").strip().lower() != "true":
+            return {
+                "pipeline_version": PIPELINE_VERSION,
+                "doc_id": doc_id,
+                "client_id": client_id,
+                "firm_id": firm_id,
+                "fy": fy,
+                "ay": ay,
+                "mime": mime,
+                "doc_type": classification.doc_type,
+                "pipeline_state": "FAILED",
+                "classification": asdict(classification),
+                "error": {
+                    "code": "OCR_DISABLED_ON_CURRENT_WORKER",
+                    "message": "Scanned documents require an OCR-enabled extraction worker. This worker is configured for lower-resource document types.",
+                    "retryable": False,
+                },
+                "records": [],
+            }
         records, ocr_text = extract_ocr(
             data,
             mime=mime,

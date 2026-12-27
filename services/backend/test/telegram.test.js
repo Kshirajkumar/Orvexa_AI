@@ -1,7 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const express = require('express');
+process.env.SUPABASE_URL = 'https://telegram-route-tests.supabase.co';
+process.env.SUPABASE_SECRET_KEY = 'sb_secret_telegram_route_tests';
 const telegramRouter = require('../routes/telegram');
+const database = require('../db/supabase');
 
 test('Telegram webhook secret comparison rejects missing and incorrect values', () => {
   const { secretMatches } = telegramRouter._test;
@@ -149,4 +152,58 @@ test('Telegram webhook reports missing secret configuration instead of accepting
     await new Promise((resolve) => server.close(resolve));
     if (previous === undefined) delete process.env.TELEGRAM_WEBHOOK_SECRET; else process.env.TELEGRAM_WEBHOOK_SECRET = previous;
   }
+});
+
+test('Telegram message GET is read-only and the explicit POST marks messages read', async (t) => {
+  const oldFrom = database.supabase.from;
+  const oldGetUser = database.supabase.auth.getUser;
+  let updateCalls = 0;
+  database.supabase.auth.getUser = async () => ({
+    data: { user: { id: 'ca-user-1', app_metadata: { role: 'ca' } } },
+    error: null,
+  });
+  database.supabase.from = (table) => {
+    if (table === 'clients') {
+      return {
+        select() { return this; },
+        eq() { return this; },
+        is() { return this; },
+        maybeSingle: async () => ({ data: { id: 'client-1' }, error: null }),
+        single: async () => ({ data: { id: 'client-1', telegram_chat_id: 'chat-1' }, error: null }),
+      };
+    }
+    if (table === 'telegram_messages') {
+      const query = {
+        select() { return this; },
+        update() { updateCalls += 1; return this; },
+        eq() { return this; },
+        order() { return this; },
+        limit: async () => ({ data: [{ id: 'message-1', client_id: 'client-1', direction: 'inbound' }], error: null }),
+        then(resolve, reject) { return Promise.resolve({ error: null }).then(resolve, reject); },
+      };
+      return query;
+    }
+    throw new Error(`Unexpected table ${table}`);
+  };
+
+  const app = express();
+  app.use('/api/v1/telegram', telegramRouter);
+  const server = await new Promise((resolve) => { const listening = app.listen(0, () => resolve(listening)); });
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    database.supabase.from = oldFrom;
+    database.supabase.auth.getUser = oldGetUser;
+  });
+
+  const origin = `http://127.0.0.1:${server.address().port}/api/v1/telegram/clients/client-1`;
+  const messages = await fetch(`${origin}/messages`, { headers: { Authorization: 'Bearer valid-token' } });
+  assert.equal(messages.status, 200);
+  assert.equal(updateCalls, 0);
+
+  const markRead = await fetch(`${origin}/read`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer valid-token' },
+  });
+  assert.equal(markRead.status, 200);
+  assert.equal(updateCalls, 1);
 });

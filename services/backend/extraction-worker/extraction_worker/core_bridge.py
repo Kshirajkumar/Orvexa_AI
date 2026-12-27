@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -12,6 +13,8 @@ from .extractors.ais_json import extract_ais_json as _py_extract_ais_json
 from .extractors.tabular import extract_csv_records as _py_extract_csv, extract_excel_records as _py_extract_excel
 from .reconciler import reconcile_client_case as _py_reconcile_client_case
 from .security_gate import SecurityGateError, run_security_gate as _py_run_security_gate
+
+_LOGGER = logging.getLogger(__name__)
 
 try:
     import orvexa_core_rs as _rs  # type: ignore
@@ -41,12 +44,18 @@ def run_security_gate(
             msg = str(exc)
             code, _, detail = msg.partition(":")
             raise SecurityGateError(code or "SECURITY_GATE_FAILED", detail or msg) from exc
+        except Exception as exc:
+            _LOGGER.warning("Rust security gate failed; using Python fallback: %s", exc)
+            return _py_run_security_gate(file_path, scanner=scanner, require_scanner=require_scanner)
     return _py_run_security_gate(file_path, scanner=scanner, require_scanner=require_scanner)
 
 
 def is_garbled_text(text: str) -> bool:
     if HAS_RUST_CORE:
-        return bool(_rs.is_garbled_text(text))
+        try:
+            return bool(_rs.is_garbled_text(text))
+        except Exception as exc:
+            _LOGGER.warning("Rust garbled-text check failed; using Python fallback: %s", exc)
     return _py_is_garbled(text)
 
 
@@ -59,16 +68,19 @@ def classify_document(
     declared_doc_type: Optional[str] = None,
 ) -> ClassificationResult:
     if HAS_RUST_CORE:
-        res = _rs.classify_document(mime, data, filename, text_sample, declared_doc_type)
-        return ClassificationResult(
-            doc_type=res["doc_type"],
-            confidence=float(res["confidence"]),
-            route_tier=res["route_tier"],
-            needs_review=bool(res["needs_review"]),
-            is_aadhaar_card=bool(res["is_aadhaar_card"]),
-            text_garbled=bool(res["text_garbled"]),
-            reasons=list(res["reasons"]),
-        )
+        try:
+            res = _rs.classify_document(mime, data, filename, text_sample, declared_doc_type)
+            return ClassificationResult(
+                doc_type=res["doc_type"],
+                confidence=float(res["confidence"]),
+                route_tier=res["route_tier"],
+                needs_review=bool(res["needs_review"]),
+                is_aadhaar_card=bool(res["is_aadhaar_card"]),
+                text_garbled=bool(res["text_garbled"]),
+                reasons=list(res["reasons"]),
+            )
+        except Exception as exc:
+            _LOGGER.warning("Rust document classifier failed; using Python fallback: %s", exc)
     return _py_classify_document(
         mime=mime,
         data=data,
@@ -89,7 +101,10 @@ def extract_ais_json(
     doc_type: str = "ais_json",
 ) -> list[dict[str, Any]]:
     if HAS_RUST_CORE:
-        return list(_rs.extract_ais_json(data, doc_id, client_id, firm_id, fy, ay, doc_type, PIPELINE_VERSION))
+        try:
+            return list(_rs.extract_ais_json(data, doc_id, client_id, firm_id, fy, ay, doc_type, PIPELINE_VERSION))
+        except Exception as exc:
+            _LOGGER.warning("Rust AIS JSON extractor failed; using Python fallback: %s", exc)
     return [
         r.to_dict()
         for r in _py_extract_ais_json(data, doc_id=doc_id, client_id=client_id, firm_id=firm_id, fy=fy, ay=ay, doc_type=doc_type)
@@ -107,7 +122,10 @@ def extract_csv_records(
     doc_type: str = "bank_statement",
 ) -> list[dict[str, Any]]:
     if HAS_RUST_CORE:
-        return list(_rs.extract_csv_records(data, doc_id, client_id, firm_id, fy, ay, doc_type, PIPELINE_VERSION))
+        try:
+            return list(_rs.extract_csv_records(data, doc_id, client_id, firm_id, fy, ay, doc_type, PIPELINE_VERSION))
+        except Exception as exc:
+            _LOGGER.warning("Rust CSV extractor failed; using Python fallback: %s", exc)
     return [
         r.to_dict()
         for r in _py_extract_csv(data, doc_id=doc_id, client_id=client_id, firm_id=firm_id, fy=fy, ay=ay, doc_type=doc_type)
@@ -125,7 +143,10 @@ def extract_excel_records(
     doc_type: str = "bank_statement",
 ) -> list[dict[str, Any]]:
     if HAS_RUST_CORE:
-        return list(_rs.extract_excel_records(data, doc_id, client_id, firm_id, fy, ay, doc_type, PIPELINE_VERSION))
+        try:
+            return list(_rs.extract_excel_records(data, doc_id, client_id, firm_id, fy, ay, doc_type, PIPELINE_VERSION))
+        except Exception as exc:
+            _LOGGER.warning("Rust spreadsheet extractor failed; using Python fallback: %s", exc)
     return [
         r.to_dict()
         for r in _py_extract_excel(data, doc_id=doc_id, client_id=client_id, firm_id=firm_id, fy=fy, ay=ay, doc_type=doc_type)
@@ -140,8 +161,11 @@ def reconcile_client_case(
     documents: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     if HAS_RUST_CORE:
-        import json
-        return list(_rs.reconcile_client_case(fy, json.dumps(documents), profile_pan, profile_name, 0.85))
+        try:
+            import json
+            return list(_rs.reconcile_client_case(fy, json.dumps(documents), profile_pan, profile_name, 0.85))
+        except Exception as exc:
+            _LOGGER.warning("Rust reconciliation failed; using Python fallback: %s", exc)
     return [
         asdict(f)
         for f in _py_reconcile_client_case(fy=fy, profile_pan=profile_pan, profile_name=profile_name, documents=documents)

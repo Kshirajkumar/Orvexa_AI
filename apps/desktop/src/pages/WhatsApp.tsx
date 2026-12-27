@@ -1,11 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import { Icon } from '../components/Icon';
 import {
+  getCachedClientPortalAccess,
+  invalidateClientPortalAccessCache,
+  loadClientPortalAccess,
+  refreshClientPortalAccessAfterMutation,
+  subscribeClientPortalAccess,
+} from '../lib/clientPortalCache';
+import {
   createTelegramLink,
   fetchTelegramMessages,
   fetchTelegramStatus,
   sendTelegramMessage,
-  fetchTelegramUnread,
   fetchTelegramPreviews,
   markTelegramClientRead,
   fetchWhatsAppStatus,
@@ -14,7 +20,6 @@ import {
   createTemplate,
   updateTemplate,
   deleteTemplate,
-  fetchClientPortalAccess,
   inviteClientToPortal,
   updateClientPortalAccess,
   revokeClientPortalAccess,
@@ -30,6 +35,7 @@ import {
   type SupportedCountryTimezone,
   type TelegramMessageSchedule,
 } from '../lib/api';
+import { refreshTelegramUnread, useTelegramUnread } from '../lib/telegramUnreadStore';
 import { useAppState, useDispatch } from '../state/store';
 import { nextMsgId } from '../lib/messageIds';
 import { until, vnow } from '../lib/format';
@@ -163,11 +169,12 @@ export function WhatsAppPage() {
   const [portalActionLoading, setPortalActionLoading] = useState(false);
   const [portalActionMessage, setPortalActionMessage] = useState('');
   const [portalActionError, setPortalActionError] = useState('');
-  /** Unread counts mapped by client_id */
-  const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
+  const unread = useTelegramUnread(s.currentUser?.id);
+  const unreadCounts = unread.counts;
   const [telegramPreviews, setTelegramPreviews] = useState<Record<string, TelegramPreview>>({});
   /** Total unread messages across all clients */
-  const [totalUnreadAcrossClients, setTotalUnreadAcrossClients] = useState(0);
+  const totalUnreadAcrossClients = unread.total;
+  const unreadRefreshFailed = unread.degraded;
   /** WhatsApp status state */
   const [whatsAppReady, setWhatsAppReady] = useState(false);
   const [whatsAppLoading, setWhatsAppLoading] = useState(false);
@@ -215,30 +222,51 @@ export function WhatsAppPage() {
   }, [channel, c?.id]);
 
   useEffect(() => {
-    if (!c?.id) {
+    const userId = s.currentUser?.id;
+    const clientId = c?.id;
+    if (!clientId || !userId) {
       setPortalAccess(null);
       setPortalAccessClientId('');
       setPortalAccessLoading(false);
       return undefined;
     }
     let active = true;
-    setPortalAccessLoading(true);
-    fetchClientPortalAccess(c.id)
-      .then((access) => {
+    const cached = getCachedClientPortalAccess(userId, clientId);
+    if (cached) {
+      setPortalAccess(cached.data);
+      setPortalAccessClientId(clientId);
+      setPortalAccessLoading(false);
+    } else {
+      setPortalAccessLoading(true);
+    }
+    const unsubscribe = subscribeClientPortalAccess(userId, clientId, (entry) => {
+      if (!active) return;
+      if (entry) {
+        setPortalAccess(entry.data);
+        setPortalAccessClientId(clientId);
+      }
+    });
+    loadClientPortalAccess(userId, clientId, { conditionalRevalidate: true })
+      .then((result) => {
         if (!active) return;
-        setPortalAccess(access);
-        setPortalAccessClientId(c.id);
+        setPortalAccess(result.data);
+        setPortalAccessClientId(clientId);
       })
       .catch(() => {
         if (!active) return;
-        setPortalAccess(null);
-        setPortalAccessClientId(c.id);
+        if (!getCachedClientPortalAccess(userId, clientId)) {
+          setPortalAccess(null);
+          setPortalAccessClientId(clientId);
+        }
       })
       .finally(() => {
         if (active) setPortalAccessLoading(false);
       });
-    return () => { active = false; };
-  }, [c?.id]);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [c?.id, s.currentUser?.id]);
 
   useLayoutEffect(() => {
     if (!composerExpanded) return;
@@ -263,15 +291,7 @@ export function WhatsAppPage() {
     });
   }
 
-  const loadUnreadCounts = useCallback(async () => {
-    try {
-      const summary = await fetchTelegramUnread();
-      setUnreadCounts(summary.counts || {});
-      setTotalUnreadAcrossClients(summary.total || 0);
-    } catch (error) {
-      console.warn('Failed to refresh unread Telegram counts', error);
-    }
-  }, []);
+  const loadUnreadCounts = useCallback(() => refreshTelegramUnread(), []);
 
   useEffect(() => {
     let active = true;
@@ -307,27 +327,24 @@ export function WhatsAppPage() {
 
   useEffect(() => {
     if (s.ui.wa.tab !== 'reminders') return undefined;
-    const timer = window.setInterval(() => void loadTelegramSchedules(), 30_000);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadTelegramSchedules();
+    }, 30_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void loadTelegramSchedules();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [s.ui.wa.tab, loadTelegramSchedules]);
-
-  useEffect(() => {
-    void loadUnreadCounts();
-    const timer = window.setInterval(() => void loadUnreadCounts(), 5000);
-    return () => window.clearInterval(timer);
-  }, [loadUnreadCounts]);
 
   useEffect(() => {
     if (channel === 'telegram' && c?.id && unreadCounts[c.id]) {
       void markTelegramClientRead(c.id).then(() => {
-        setUnreadCounts((prev) => {
-          if (!prev[c.id]) return prev;
-          const next = { ...prev, [c.id]: 0 };
-          const total = Object.values(next).reduce((a, b) => a + b, 0);
-          setTotalUnreadAcrossClients(total);
-          return next;
-        });
         window.dispatchEvent(new CustomEvent('taxflow:unread-updated'));
+        window.dispatchEvent(new Event('taxflow:telegram-changed'));
       }).catch((error) => {
         console.warn('Failed to mark Telegram messages as read', error);
       });
@@ -346,10 +363,19 @@ export function WhatsAppPage() {
       }
     };
     void load();
-    const timer = window.setInterval(() => void load(), 15000);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void load();
+    }, 60_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void load();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('taxflow:telegram-changed', load);
     return () => {
       active = false;
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('taxflow:telegram-changed', load);
     };
   }, [channel, clientIds]);
 
@@ -406,10 +432,17 @@ export function WhatsAppPage() {
       }
     };
     void loadStatus();
-    const timer = window.setInterval(() => void loadStatus(), 60_000);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadStatus();
+    }, 60_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void loadStatus();
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       active = false;
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [channel, telegramStatusRetry]);
 
@@ -461,7 +494,21 @@ export function WhatsAppPage() {
       }
       finally { loadingConversation = false; }
     };
-    void load(); const timer = window.setInterval(() => void load(), 4000); return () => { active = false; window.clearInterval(timer); };
+    void load();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void load();
+    }, 60_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void load();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('taxflow:telegram-changed', load);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('taxflow:telegram-changed', load);
+    };
   }, [channel, c?.id, telegramRetry]);
 
   useEffect(() => {
@@ -544,12 +591,8 @@ export function WhatsAppPage() {
       const activePortalAccess = portalAccessClientId === targetClientId ? portalAccess : null;
       const message = await fillPortalTemplate(template, c, activePortalAccess);
       setInput(message);
-      if (!activePortalAccess?.portalLink && (templateUsesPortalLink(template) || template.template_key === 'portal_invite')) {
-        void fetchClientPortalAccess(targetClientId)
-          .then((access) => {
-            setPortalAccess(access);
-            setPortalAccessClientId(targetClientId);
-          })
+      if (!activePortalAccess?.portalLink && s.currentUser?.id && (templateUsesPortalLink(template) || template.template_key === 'portal_invite')) {
+        void refreshClientPortalAccessAfterMutation(s.currentUser.id, targetClientId)
           .catch(() => undefined);
       }
       if (openChats) {
@@ -740,6 +783,7 @@ export function WhatsAppPage() {
     scrollThreadToLatest();
     try {
       const sentMessage = await sendTelegramMessage(targetClientId, text, requestId);
+      window.dispatchEvent(new Event('taxflow:telegram-changed'));
       setTelegramMessages((current) => mergeTelegramMessages([sentMessage], current, targetClientId));
       try {
         setTelegramPreviews(await fetchTelegramPreviews());
@@ -776,6 +820,14 @@ export function WhatsAppPage() {
         portalLink: action === 'resume' ? (prev?.portalLink || 'https://getorvexa.in/portal') : null,
         telegramLinked: prev?.telegramLinked ?? isTelegramLinkedForCurrentClient,
       }));
+      if (s.currentUser?.id) {
+        try {
+          const fresh = await refreshClientPortalAccessAfterMutation(s.currentUser.id, c.id);
+          setPortalAccess(fresh);
+        } catch {
+          invalidateClientPortalAccessCache(s.currentUser.id, c.id);
+        }
+      }
       setPortalActionMessage(
         action === 'pause'
           ? 'Portal access paused. Account and documents are preserved; sign-in is blocked until resumed.'
@@ -805,6 +857,14 @@ export function WhatsAppPage() {
         portalLink: null,
         telegramLinked: prev?.telegramLinked ?? isTelegramLinkedForCurrentClient,
       }));
+      if (s.currentUser?.id) {
+        try {
+          const fresh = await refreshClientPortalAccessAfterMutation(s.currentUser.id, c.id);
+          setPortalAccess(fresh);
+        } catch {
+          invalidateClientPortalAccessCache(s.currentUser.id, c.id);
+        }
+      }
       setPortalActionMessage('Portal access was permanently revoked and the portal account was deleted.');
     } catch (error) {
       setPortalActionError(error instanceof Error ? error.message : 'Could not revoke portal access.');
@@ -821,7 +881,7 @@ export function WhatsAppPage() {
     try {
       const result = await inviteClientToPortal(c.id);
       setPortalAccess((prev) => ({
-        enabled: true,
+        enabled: result.status === 'account_created',
         email: result.email || prev?.email || null,
         createdAt: prev?.createdAt ?? null,
         linked: result.status === 'account_created',
@@ -829,6 +889,14 @@ export function WhatsAppPage() {
         portalLink: result.link,
         telegramLinked: prev?.telegramLinked ?? isTelegramLinkedForCurrentClient,
       }));
+      if (s.currentUser?.id) {
+        try {
+          const fresh = await refreshClientPortalAccessAfterMutation(s.currentUser.id, c.id);
+          setPortalAccess(fresh);
+        } catch {
+          invalidateClientPortalAccessCache(s.currentUser.id, c.id);
+        }
+      }
       setPortalActionMessage(
         result.status === 'account_created'
           ? 'Client portal account is already active.'
@@ -1140,6 +1208,7 @@ export function WhatsAppPage() {
           isTelegramConversationLoading={isTelegramConversationLoading}
           isTelegramLinkedForCurrentClient={isTelegramLinkedForCurrentClient}
           totalUnreadAcrossClients={totalUnreadAcrossClients}
+          unreadRefreshFailed={unreadRefreshFailed}
           telegramConnecting={telegramConnecting}
           onConnectTelegram={() => void connectTelegram()}
           isRefreshing={isRefreshing}

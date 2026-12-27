@@ -3,13 +3,7 @@
  */
 
 const CSV_FORMULA_PREFIX_PATTERN = /^[=+\-@\t\r]/;
-
-let nodeRs = null;
-try {
-  nodeRs = require('../orvexa_node_rs');
-} catch {
-  nodeRs = null;
-}
+const CSV_NUMBER_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 
 function isSafeOfficeZip(buffer, requiredEntries = []) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 4) return false;
@@ -22,9 +16,6 @@ function isSafeOfficeZip(buffer, requiredEntries = []) {
 
 function matchesFileSignature(fileType, buffer) {
   if (!Buffer.isBuffer(buffer) || !buffer.length) return false;
-  if (nodeRs && typeof nodeRs.matchesFileSignature === 'function' && fileType !== 'JSON') {
-    return nodeRs.matchesFileSignature(fileType, buffer);
-  }
   const startsWith = (...bytes) => bytes.every((byte, index) => buffer[index] === byte);
   switch (fileType) {
     case 'PDF':
@@ -67,12 +58,12 @@ function sanitizeCsvCell(cell) {
   if (typeof cell !== 'string' || !cell.length) return cell;
   if (cell.startsWith('"') && cell.endsWith('"') && cell.length >= 2) {
     const inner = cell.slice(1, -1);
-    if (CSV_FORMULA_PREFIX_PATTERN.test(inner)) {
+    if (CSV_FORMULA_PREFIX_PATTERN.test(inner) && !CSV_NUMBER_PATTERN.test(inner)) {
       return `"'${inner}"`;
     }
     return cell;
   }
-  return CSV_FORMULA_PREFIX_PATTERN.test(cell) ? `'${cell}` : cell;
+  return CSV_FORMULA_PREFIX_PATTERN.test(cell) && !CSV_NUMBER_PATTERN.test(cell) ? `'${cell}` : cell;
 }
 
 /**
@@ -81,9 +72,6 @@ function sanitizeCsvCell(cell) {
  */
 function sanitizeCsvFormulaBuffer(buffer) {
   if (!Buffer.isBuffer(buffer)) return buffer;
-  if (nodeRs && typeof nodeRs.sanitizeCsvFormulaBuffer === 'function') {
-    return nodeRs.sanitizeCsvFormulaBuffer(buffer);
-  }
   const text = new TextDecoder('utf-8', { fatal: false }).decode(buffer);
   const lines = text.split(/\r?\n/);
   const sanitizedLines = lines.map((line) => {

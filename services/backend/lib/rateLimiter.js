@@ -16,26 +16,13 @@ class RateLimiterUnavailableError extends Error {
 async function consume(bucketKey, limit, windowSeconds) {
   if (!isConnected || !supabase) throw new RateLimiterUnavailableError();
 
-  let result;
-  let lastError;
-  // Supabase/PostgREST can briefly reject an RPC while the database connection
-  // or schema cache is recovering. Retry once, but never bypass protection.
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const response = await supabase.rpc('consume_api_rate_limit', {
-      p_bucket_key: bucketKey,
-      p_limit: limit,
-      p_window_seconds: windowSeconds,
-    });
-    if (!response.error) {
-      result = response.data;
-      break;
-    }
-    lastError = response.error;
-    if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 150));
-  }
-
-  if (lastError) {
-    console.error('[RateLimit] Counter unavailable after retry:', lastError.message);
+  const { data: result, error } = await supabase.rpc('consume_api_rate_limit', {
+    p_bucket_key: bucketKey,
+    p_limit: limit,
+    p_window_seconds: windowSeconds,
+  });
+  if (error) {
+    console.error('[RateLimit] Counter unavailable; refusing the request without retry:', error.code || 'unknown error');
     throw new RateLimiterUnavailableError();
   }
 

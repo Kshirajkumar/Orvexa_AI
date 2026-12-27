@@ -12,6 +12,7 @@ interface InboxTopBarProps {
   isTelegramConversationLoading: boolean;
   isTelegramLinkedForCurrentClient: boolean;
   totalUnreadAcrossClients: number;
+  unreadRefreshFailed: boolean;
   telegramConnecting: boolean;
   onConnectTelegram: () => void;
   /** Whether a manual connection refresh is in progress */
@@ -37,6 +38,7 @@ export function InboxTopBar({
   isTelegramConversationLoading,
   isTelegramLinkedForCurrentClient,
   totalUnreadAcrossClients,
+  unreadRefreshFailed,
   telegramConnecting,
   onConnectTelegram,
   isRefreshing,
@@ -133,6 +135,11 @@ export function InboxTopBar({
               >
                 <span className="wa-unread-glow-dot" />
                 {totalUnreadAcrossClients} unread
+              </span>
+            )}
+            {unreadRefreshFailed && (
+              <span className="chip amber" role="status" title="Showing the last known unread count while the backend reconnects.">
+                Reconnecting…
               </span>
             )}
           </div>

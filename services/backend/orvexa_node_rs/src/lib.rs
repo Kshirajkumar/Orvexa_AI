@@ -13,13 +13,13 @@ fn sanitize_csv_cell(cell: &str) -> String {
     if bytes.len() >= 2 && bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"' {
         let inner = &cell[1..cell.len() - 1];
         if let Some(&first) = inner.as_bytes().first() {
-            if is_formula_prefix(first) {
+            if is_formula_prefix(first) && inner.parse::<f64>().is_err() {
                 return format!("\"'{}", &cell[1..]);
             }
         }
         return cell.to_string();
     }
-    if is_formula_prefix(bytes[0]) {
+    if is_formula_prefix(bytes[0]) && cell.parse::<f64>().is_err() {
         return format!("'{cell}");
     }
     cell.to_string()
@@ -101,5 +101,18 @@ pub fn matches_file_signature(file_type: String, buf: Buffer) -> bool {
         }
         "CSV" | "OTHER" => !b.contains(&0) && std::str::from_utf8(b).is_ok(),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_csv_cell;
+
+    #[test]
+    fn signed_numeric_cells_are_preserved_but_formulas_are_neutralized() {
+        assert_eq!(sanitize_csv_cell("-500.00"), "-500.00");
+        assert_eq!(sanitize_csv_cell("\"-500.00\""), "\"-500.00\"");
+        assert_eq!(sanitize_csv_cell("+1+1"), "'+1+1");
+        assert_eq!(sanitize_csv_cell("\"+1+1\""), "\"'+1+1\"");
     }
 }

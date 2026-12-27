@@ -500,6 +500,8 @@ export function AuthPage() {
         setTimeout(() => {
           dispatch({ type: 'LOGIN', user: res.user!, token: res.token!, refreshToken: res.refreshToken });
         }, 500);
+      } else if (res.retryable) {
+        setErrorMessage(res.message || 'Sign-in is temporarily unavailable. Please try again shortly.');
       } else {
         if (res.rateLimited && res.secondsLeft) {
           setLockoutSeconds(res.secondsLeft);

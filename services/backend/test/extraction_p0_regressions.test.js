@@ -36,7 +36,7 @@ test('document delete audit skips rows whose client is being cascaded', () => {
 });
 
 test('extraction failure status is scoped to the verified document client', () => {
-  assert.match(routeSource, /if \(extractionClaimed && ownedDocument && supabase\)/);
+  assert.match(routeSource, /if \(extractionClaimed && ownedDocument && supabase && !extractionCancelled\)/);
   assert.match(routeSource, /\.eq\('id', ownedDocument\.id\)\s*\.eq\('client_id', ownedDocument\.client_id\)/);
   assert.doesNotMatch(routeSource, /\.update\(\{ extraction_status: 'extraction_failed',[\s\S]{0,220}\.eq\('id', documentId\);/);
 });
@@ -148,6 +148,7 @@ test('async extraction uses the durable queue and exposes owner-scoped job statu
   assert.match(routeSource, /EXTRACTION_ASYNC_ENABLED/);
   assert.match(routeSource, /enqueueExtractionJob/);
   assert.match(routeSource, /router\.get\('\/jobs\/:jobId'/);
+  assert.match(routeSource, /router\.post\('\/jobs\/:jobId\/retry'/);
   assert.match(routeSource, /\.eq\('firm_id', req\.user\.id\)/);
 });
 

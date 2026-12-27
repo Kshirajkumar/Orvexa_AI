@@ -262,6 +262,10 @@ mod tests {
             normalize_indian_amount(Some("1200 CR"), true).value,
             Some(1200.0)
         );
+        assert_eq!(
+            normalize_indian_amount(Some("1200 CR"), false).value,
+            Some(-1200.0)
+        );
     }
 
     #[test]

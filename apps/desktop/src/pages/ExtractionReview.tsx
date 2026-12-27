@@ -60,6 +60,7 @@ export function ExtractionReviewPage() {
   const [saving, setSaving] = useState(false);
   const [pendingSave, setPendingSave] = useState(false);
   const [message, setMessage] = useState('');
+  const [queueAdvanceFailed, setQueueAdvanceFailed] = useState(false);
   const [approved, setApproved] = useState(false);
   const [duplicate, setDuplicate] = useState<InvoiceDuplicate | null>(null);
   const [duplicateExact, setDuplicateExact] = useState(false);
@@ -132,7 +133,8 @@ export function ExtractionReviewPage() {
     } catch (error) {
       setApproved(true);
       setPendingSave(false);
-      setMessage(`The document was approved, but the saved review queue could not be advanced: ${error instanceof Error ? error.message : 'Session update failed.'} Your approved document is unchanged; reload the Extraction page to resume.`);
+      setQueueAdvanceFailed(true);
+      setMessage(`The document was approved, but the saved review queue could not be advanced: ${error instanceof Error ? error.message : 'Session update failed.'} Your approved document is unchanged.`);
       emitToast({ kind: 'warning', title: 'Approval saved; queue needs refresh', message: 'The reviewed document was saved, but the durable queue status needs to be refreshed.', eventType: 'extraction.review_session_sync_failed', entityType: 'document', entityId: review.documentId });
     }
   }
@@ -145,6 +147,7 @@ export function ExtractionReviewPage() {
     setApproved(false);
     setPendingSave(false);
     setMessage('');
+    setQueueAdvanceFailed(false);
     setDuplicate(null);
     setLoadingFile(true);
     setFileError('');
@@ -190,6 +193,7 @@ export function ExtractionReviewPage() {
     setRetryTargetId(undefined);
     setPendingSave(false);
     setMessage('');
+    setQueueAdvanceFailed(false);
     setFieldErrors(previous => {
       const next = { ...previous };
       delete next[key];
@@ -224,6 +228,7 @@ export function ExtractionReviewPage() {
     if (!review.documentId || saving || approved || hasFieldErrors) return;
     setSaving(true);
     setMessage('');
+    setQueueAdvanceFailed(false);
     try {
       if (isInvoice) {
         const result = await approveInvoiceReview(review.documentId, fields, existingInvoiceId || retryTargetId);
@@ -392,7 +397,17 @@ export function ExtractionReviewPage() {
               <button className="btn pri" onClick={() => void approve(duplicate.id)} disabled={saving || hasFieldErrors}><Icon name="check" size={14} />Update existing invoice</button>
             </div>
           </div>}
-          {message && !duplicate && <div className={'extract-message ' + (approved ? 'success' : 'error')} role={approved ? 'status' : 'alert'}><Icon name={approved ? 'check' : 'x'} size={14} />{message}</div>}
+          {message && !duplicate && (
+            <div className={'extract-message ' + (approved ? 'success' : 'error')} role={approved ? 'status' : 'alert'}>
+              <Icon name={approved ? 'check' : 'x'} size={14} />
+              <span>{message}</span>
+              {queueAdvanceFailed && (
+                <button type="button" className="btn gh xs" style={{ marginLeft: 'auto' }} onClick={() => leaveReview('extract')}>
+                  Return to Extraction
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </section>
       <section className="card review-source-panel">

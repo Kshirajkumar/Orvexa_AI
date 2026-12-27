@@ -3,7 +3,7 @@ import { Icon } from './Icon';
 import { useAppState, useDispatch } from '../state/store';
 import type { Page } from '../types';
 import { allTasks } from '../lib/domain';
-import { fetchTelegramUnread } from '../lib/api';
+import { useTelegramUnread } from '../lib/telegramUnreadStore';
 
 const NAV: Array<{ g: string; items: Array<[Page, string, string]> }> = [
   { g: 'Workspace', items: [['dashboard', 'Dashboard', 'grid']] },
@@ -32,38 +32,20 @@ export function Sidebar() {
   const s = useAppState();
   const dispatch = useDispatch();
   const collapsed = s.sidebarCollapsed;
-  const [unreadChatTotal, setUnreadChatTotal] = React.useState(0);
+  const unread = useTelegramUnread(s.currentUser?.id);
+  const unreadChatTotal = unread.total;
+  const unreadRefreshFailed = unread.degraded;
 
-  React.useEffect(() => {
-    let active = true;
-    async function loadUnread() {
-      try {
-        const summary = await fetchTelegramUnread();
-        if (active) setUnreadChatTotal(summary.total);
-      } catch (error) {
-        console.warn('Failed to refresh unread Telegram count', error);
-      }
-    }
-    void loadUnread();
-    const timer = window.setInterval(loadUnread, 10000);
-    const onUpdated = () => void loadUnread();
-    window.addEventListener('taxflow:unread-updated', onUpdated);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-      window.removeEventListener('taxflow:unread-updated', onUpdated);
-    };
-  }, []);
-
-  const badge = (id: Page): { n: number; hot?: boolean; chatUnread?: boolean } | null => {
+  const badge = (id: Page): { n: number; hot?: boolean; chatUnread?: boolean; stale?: boolean } | null => {
     if (id === 'extract') {
       const n = s.docs.filter((d) => d.status === 'queued' || d.status === 'review').length;
       return n ? { n } : null;
     }
     if (id === 'whatsapp') {
       if (unreadChatTotal > 0) {
-        return { n: unreadChatTotal, chatUnread: true };
+        return { n: unreadChatTotal, chatUnread: true, stale: unreadRefreshFailed };
       }
+      if (unreadRefreshFailed) return { n: 0, stale: true };
       return null;
     }
     if (id === 'deadlines') {
@@ -113,7 +95,7 @@ export function Sidebar() {
                   data-tour={`nav-${id}`}
                   data-icon={icon}
                   onClick={() => dispatch({ type: 'GO', page: id })}
-                  title={collapsed ? `${label}${b ? ` (${b.n})` : ''}` : undefined}
+                  title={collapsed ? `${label}${b?.stale ? ' (reconnecting; showing last known count)' : b ? ` (${b.n})` : ''}` : undefined}
                   aria-label={label}
                   aria-current={isActive ? 'page' : undefined}
                 >
@@ -121,7 +103,9 @@ export function Sidebar() {
                     <Icon name={icon} size={18} />
                   </span>
                   {!collapsed && <span className="lb">{label}</span>}
-                  {b && <span className={'bd' + (b.hot ? ' hot' : '') + (b.chatUnread ? ' chat-unread' : '')}>{b.n}</span>}
+                  {b?.stale
+                    ? <span className={'bd' + (b.chatUnread ? ' chat-unread' : '')} role="status" aria-label="Reconnecting; showing last known unread count">↻{b.n > 0 ? ` ${b.n}` : ''}</span>
+                    : b && <span className={'bd' + (b.hot ? ' hot' : '') + (b.chatUnread ? ' chat-unread' : '')}>{b.n}</span>}
                   {id === 'extraction-review' && <span className="review-nav-dot" aria-label="Review required" />}
                   {isActive && <span className="nav-active-bar" />}
                 </button>

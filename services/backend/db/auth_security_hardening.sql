@@ -36,7 +36,7 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.consume_account_deletion_nonce(TEXT, UUID, TIMESTAMPTZ) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.consume_account_deletion_nonce(TEXT, UUID, TIMESTAMPTZ) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.consume_account_deletion_nonce(TEXT, UUID, TIMESTAMPTZ) TO service_role;
 
 -- 2. Atomic email OTP attempt increment (prevents concurrent brute-force race)
@@ -60,7 +60,7 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.increment_email_otp_attempt(UUID, INTEGER) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.increment_email_otp_attempt(UUID, INTEGER) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.increment_email_otp_attempt(UUID, INTEGER) TO service_role;
 
 -- 3. Missing expiration index on document_password_secrets

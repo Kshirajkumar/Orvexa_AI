@@ -1,13 +1,11 @@
 const { supabase, isConnected } = require('../db/supabase');
 const telegramRouter = require('../routes/telegram');
 const { nextDailyRun } = require('./scheduleTime');
+const { isRetryableWorkerError, withWorkerClaimSlot } = require('./workerLoadControl');
 
-const POLL_INTERVAL_MS = 15_000;
-const MAX_IDLE_POLL_INTERVAL_MS = 60_000;
-let pollTimer = null;
 let polling = false;
-let running = false;
-let currentDelayMs = POLL_INTERVAL_MS;
+let lastPollFailed = false;
+let lastPollRetryable = true;
 
 async function finishSchedule(schedule, succeeded, errorMessage = null) {
   const nextRunAt = succeeded && schedule.repeat_mode === 'daily'
@@ -36,9 +34,11 @@ async function deliverSchedule(schedule) {
 async function processDueTelegramSchedules() {
   if (!isConnected || polling) return 0;
   polling = true;
+  lastPollFailed = false;
+  lastPollRetryable = true;
   let processedCount = 0;
   try {
-    const { data: schedules, error } = await supabase.rpc('claim_due_telegram_message_schedules', { p_limit: 20 });
+    const { data: schedules, error } = await withWorkerClaimSlot(() => supabase.rpc('claim_due_telegram_message_schedules', { p_limit: 20 }), 'claim_due_telegram_message_schedules');
     if (error) throw error;
     for (const schedule of schedules || []) {
       processedCount += 1;
@@ -60,6 +60,8 @@ async function processDueTelegramSchedules() {
       }
     }
   } catch (error) {
+    lastPollFailed = true;
+    lastPollRetryable = isRetryableWorkerError(error);
     console.error('[Schedule Worker] Could not claim due Telegram reminders:', error.message);
   } finally {
     polling = false;
@@ -67,37 +69,8 @@ async function processDueTelegramSchedules() {
   return processedCount;
 }
 
-function scheduleNextTelegramPoll() {
-  if (!running) return;
-  pollTimer = setTimeout(async () => {
-    const processed = await processDueTelegramSchedules();
-    currentDelayMs = processed > 0
-      ? POLL_INTERVAL_MS
-      : Math.min(currentDelayMs * 2, MAX_IDLE_POLL_INTERVAL_MS);
-    scheduleNextTelegramPoll();
-  }, currentDelayMs);
-  pollTimer.unref?.();
-}
-
-function startTelegramScheduleWorker() {
-  if (running || pollTimer || !isConnected) return;
-  running = true;
-  currentDelayMs = POLL_INTERVAL_MS;
-  void processDueTelegramSchedules().then((processed) => {
-    currentDelayMs = processed > 0 ? POLL_INTERVAL_MS : POLL_INTERVAL_MS * 2;
-    scheduleNextTelegramPoll();
-  });
-  console.log('[Schedule Worker] Telegram reminder scheduler started (adaptive 15s-60s polling).');
-}
-
-function stopTelegramScheduleWorker() {
-  running = false;
-  if (pollTimer) clearTimeout(pollTimer);
-  pollTimer = null;
-}
-
 module.exports = {
   processDueTelegramSchedules,
-  startTelegramScheduleWorker,
-  stopTelegramScheduleWorker,
+  didLastPollFail: () => lastPollFailed,
+  canRetryLastPoll: () => lastPollRetryable,
 };

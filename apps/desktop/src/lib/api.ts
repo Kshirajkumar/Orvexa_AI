@@ -28,10 +28,95 @@ const API_BASE_URL = `${API_ORIGIN}/api/v1`;
 const API_TIMEOUT_MS = 10_000;
 const API_MUTATION_TIMEOUT_MS = 30_000;
 const API_PRIMARY_RETRY_DELAYS_MS = [1_000, 2_500];
+const API_READ_CACHE_LIMIT = 300;
+const API_READ_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+const API_READ_CACHE_MAX_BODY_BYTES = 512 * 1024;
+
+interface ApiReadCacheEntry {
+  body: string;
+  headers: Array<[string, string]>;
+  status: number;
+  statusText: string;
+  expiresAt: number;
+  byteSize: number;
+}
+
+// In-memory only: cached API responses may contain client, tax, or message data.
+// Authorization is part of the key, and mutations clear the cache after success.
+const apiReadCache = new Map<string, ApiReadCacheEntry>();
+let apiReadCacheGeneration = 0;
+let apiReadCacheBytes = 0;
+
+function apiReadCacheTtl(url: URL): number {
+  const path = url.pathname.replace(/\/+$/, '');
+  if (/\/metadata\/(countries|filing-types)$/.test(path) || /\/schedules\/timezones$/.test(path)) return 60 * 60_000;
+  if (/\/templates(?:\/[^/]+)?$/.test(path) && !path.endsWith('/templates')) return 5 * 60_000;
+  if (/\/templates$/.test(path)) return 5 * 60_000;
+  if (/\/extraction\/aliases$/.test(path)) return 5 * 60_000;
+  if (/\/extraction\/jobs\/[^/]+$/.test(path)) return 2_000;
+  if (/\/notifications(?:\?.*)?$/.test(path) || /\/(?:whatsapp\/messages|telegram\/(?:previews|unread))$/.test(path)) return 5_000;
+  if (/\/telegram\/clients\/[^/]+\/messages$/.test(path)) return 5_000;
+  if (/\/documents(?:\/search)?$/.test(path) || /\/documents\/[^/]+(?:\/versions)?$/.test(path)) return 15_000;
+  if (/\/clients(?:\/[^/]+(?:\/documents\/tree)?)?$/.test(path)) return 15_000;
+  if (/\/deadlines(?:\/summary|\/upcoming)?$/.test(path) || /\/schedules(?:\/[^/]+)?$/.test(path)) return 15_000;
+  return 0;
+}
+
+function apiReadCacheKey(request: Request): string {
+  return [
+    request.url,
+    request.headers.get('Authorization') || '',
+    request.headers.get('Accept') || '',
+    request.headers.get('If-None-Match') || '',
+  ].join('::');
+}
+
+function restoreCachedApiResponse(entry: ApiReadCacheEntry): Response {
+  return new Response(entry.body, {
+    status: entry.status,
+    statusText: entry.statusText,
+    headers: entry.headers,
+  });
+}
+
+export function clearApiReadCache(): void {
+  apiReadCacheGeneration += 1;
+  apiReadCache.clear();
+  apiReadCacheBytes = 0;
+}
+
+function storeApiReadResponse(key: string, response: Response, body: string, ttlMs: number): void {
+  const byteSize = new TextEncoder().encode(body).byteLength;
+  if (byteSize > API_READ_CACHE_MAX_BODY_BYTES) return;
+  const cacheControl = response.headers.get('Cache-Control') || '';
+  if (/\bno-store\b/i.test(cacheControl) || response.headers.get('Vary') === '*') return;
+  const headers = [...response.headers.entries()].filter(([name]) => !['content-length', 'content-encoding', 'transfer-encoding'].includes(name.toLowerCase()));
+  const previous = apiReadCache.get(key);
+  if (previous) {
+    apiReadCacheBytes -= previous.byteSize;
+    apiReadCache.delete(key);
+  }
+  while (apiReadCache.size >= API_READ_CACHE_LIMIT || apiReadCacheBytes + byteSize > API_READ_CACHE_MAX_BYTES) {
+    const oldestKey = apiReadCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = apiReadCache.get(oldestKey);
+    if (oldest) apiReadCacheBytes -= oldest.byteSize;
+    apiReadCache.delete(oldestKey);
+  }
+  apiReadCache.set(key, {
+    body,
+    headers,
+    status: response.status,
+    statusText: response.statusText,
+    expiresAt: Date.now() + ttlMs,
+    byteSize,
+  });
+  apiReadCacheBytes += byteSize;
+}
 
 function shouldRetryApiRequest(method: string, status?: number) {
   const replaySafe = ['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase());
-  return replaySafe && (status === undefined || status === 502 || status === 503 || status === 504);
+  return replaySafe && (status === undefined || status === 503 || status === 504);
 }
 
 const inFlightGetRequests = new Map<string, Promise<Response>>();
@@ -48,7 +133,9 @@ async function executeApiRequestWithRetries(request: Request, replaySafe: boolea
     }
 
     if (attempt < primaryAttempts - 1) {
-      await delayApiRetry(API_PRIMARY_RETRY_DELAYS_MS[attempt], request.signal);
+      const baseDelayMs = API_PRIMARY_RETRY_DELAYS_MS[attempt];
+      const jitteredDelayMs = Math.min(2_500, Math.round(baseDelayMs * (0.8 + Math.random() * 0.4)));
+      await delayApiRetry(jitteredDelayMs, request.signal);
     }
   }
 
@@ -63,11 +150,43 @@ async function fetchApiRequest(input: RequestInfo | URL, init?: RequestInit): Pr
 
   const method = request.method.toUpperCase();
   const replaySafe = ['GET', 'HEAD', 'OPTIONS'].includes(method);
+  const readTtlMs = method === 'GET' ? apiReadCacheTtl(url) : 0;
+  const forceRead = request.cache === 'reload' || request.cache === 'no-store' || request.headers.get('Cache-Control')?.includes('no-cache');
+
+  if (method === 'GET' && readTtlMs > 0 && !init?.signal && !forceRead) {
+    const cacheKey = apiReadCacheKey(request);
+    const cached = apiReadCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      apiReadCache.delete(cacheKey);
+      apiReadCache.set(cacheKey, cached);
+      return restoreCachedApiResponse(cached);
+    }
+    if (cached) {
+      apiReadCacheBytes -= cached.byteSize;
+      apiReadCache.delete(cacheKey);
+    }
+    const existing = inFlightGetRequests.get(cacheKey);
+    if (existing) return (await existing).clone();
+    const generation = apiReadCacheGeneration;
+    const flight = (async () => {
+      const response = await executeApiRequestWithRetries(request, replaySafe, false);
+      if (generation === apiReadCacheGeneration && response.ok && response.status === 200 && response.headers.get('content-type')?.includes('application/json')) {
+        const body = await response.clone().text();
+        storeApiReadResponse(cacheKey, response, body, readTtlMs);
+      }
+      return response;
+    })().finally(() => {
+      if (inFlightGetRequests.get(cacheKey) === flight) inFlightGetRequests.delete(cacheKey);
+    });
+    inFlightGetRequests.set(cacheKey, flight);
+    return (await flight).clone();
+  }
 
   // Deduplicate concurrent identical GET requests without custom abort signals.
-  if (method === 'GET' && !init?.signal) {
+  if (method === 'GET' && !init?.signal && !forceRead) {
     const authHeader = request.headers.get('Authorization') || '';
-    const dedupeKey = `${request.url}::${authHeader}`;
+    const ifNoneMatch = request.headers.get('If-None-Match') || '';
+    const dedupeKey = `${request.url}::${authHeader}::${ifNoneMatch}`;
     const existing = inFlightGetRequests.get(dedupeKey);
     if (existing) {
       try {
@@ -85,7 +204,14 @@ async function fetchApiRequest(input: RequestInfo | URL, init?: RequestInit): Pr
     return (await flight).clone();
   }
 
-  return executeApiRequestWithRetries(request, replaySafe, Boolean(init?.signal));
+  const generation = apiReadCacheGeneration;
+  const response = await executeApiRequestWithRetries(request, replaySafe, Boolean(init?.signal));
+  if (!replaySafe && response.ok) clearApiReadCache();
+  if (method === 'GET' && readTtlMs > 0 && generation === apiReadCacheGeneration && response.ok && response.status === 200 && response.headers.get('content-type')?.includes('application/json')) {
+    const body = await response.clone().text();
+    storeApiReadResponse(apiReadCacheKey(request), response, body, readTtlMs);
+  }
+  return response;
 }
 
 async function fetchApiWithTimeout(seed: Request, timeoutMs: number): Promise<Response> {
@@ -178,6 +304,7 @@ export interface AuthResponse {
   expiresIn?: number;
   email?: string;
   rateLimited?: boolean;
+  retryable?: boolean;
   secondsLeft?: number;
   remainingAttempts?: number;
   accountNotFound?: boolean;
@@ -597,9 +724,9 @@ export async function apiGetMeWithToken(token: string): Promise<AuthResponse> {
   return res.json();
 }
 
-export async function fetchNotifications(): Promise<{ data: NotificationItem[]; unreadCount: number }> {
+export async function fetchNotifications(options: { forceRefresh?: boolean } = {}): Promise<{ data: NotificationItem[]; unreadCount: number }> {
   const headers = authHeaders();
-  const response = await fetch(`${API_BASE_URL}/notifications?limit=20`, { headers });
+  const response = await fetch(`${API_BASE_URL}/notifications?limit=20`, { headers, cache: options.forceRefresh ? 'reload' : 'default' });
   let payload: { success?: boolean; data?: NotificationItem[]; unreadCount?: number; message?: string };
   try { payload = await response.json(); } catch { throw new Error(`The notification service returned an invalid response (HTTP ${response.status}).`); }
   if (!response.ok || !payload.success) throw new Error(payload.message || `Could not load notifications (HTTP ${response.status}).`);
@@ -616,12 +743,15 @@ export async function apiUpdateProfile(data: {
   practiceType?: string;
   membershipNo?: string;
 }): Promise<AuthResponse> {
-  const res = await fetch(`${API_BASE_URL}/auth/profile`, {
-    method: 'PATCH',
-    headers: authHeaders(),
-    body: JSON.stringify(data)
-  });
-  return res.json();
+  return authRequest<AuthResponse>(
+    `${API_BASE_URL}/auth/profile`,
+    {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: JSON.stringify(data),
+    },
+    true,
+  );
 }
 
 export async function apiCompleteOnboarding(): Promise<{ success: boolean; message?: string }> {
@@ -637,6 +767,8 @@ export interface ClientPortalAccess {
   linked: boolean;
   email: string | null;
   createdAt: string | null;
+  updatedAt?: string | null;
+  version?: string;
   status: 'account_created' | 'invitation_pending' | 'invitation_expired' | 'paused' | 'revoked' | 'pending' | 'not_started';
   invitation?: { status: string; link: string; expiresAt: string } | null;
   portalLink: string | null;
@@ -644,20 +776,80 @@ export interface ClientPortalAccess {
   warning?: string | null;
 }
 
-export async function fetchClientPortalAccess(clientId: string): Promise<ClientPortalAccess> {
-  const response = await authRequest<{
-    success: boolean;
-    message?: string;
-    data?: ClientPortalAccess;
-  }>(
-    `${API_BASE_URL}/client-portal/clients/${encodeURIComponent(clientId)}/access`,
-    { method: 'GET', headers: authHeaders() },
-    true,
-  );
-  if (!response.success || !response.data) {
-    throw new Error(response.message || 'Could not load client portal access.');
+export type ClientPortalAccessFetchResult =
+  | { notModified: true }
+  | { notModified: false; data: ClientPortalAccess; etag: string | null };
+
+export async function fetchClientPortalAccessConditional(
+  clientId: string,
+  options: { etag?: string | null; fresh?: boolean } = {},
+): Promise<ClientPortalAccessFetchResult> {
+  const query = options.fresh ? '?fresh=1' : '';
+  const url = `${API_BASE_URL}/client-portal/clients/${encodeURIComponent(clientId)}/access${query}`;
+  const buildHeaders = (): Record<string, string> => {
+    const headers: Record<string, string> = { ...authHeaders() };
+    if (options.etag && !options.fresh) {
+      headers['If-None-Match'] = options.etag.startsWith('"') ? options.etag : `"${options.etag}"`;
+    }
+    return headers;
+  };
+
+  let res: Response;
+  try {
+    res = await fetch(url, { method: 'GET', headers: buildHeaders() });
+  } catch {
+    throw new Error('The Orvexa backend could not be reached. Check your connection and try again.');
   }
-  return response.data;
+
+  if (res.status === 401) {
+    const refreshed = await refreshSession();
+    if (refreshed?.token) {
+      try {
+        res = await fetch(url, { method: 'GET', headers: buildHeaders() });
+      } catch {
+        throw new Error('The Orvexa backend could not be reached. Check your connection and try again.');
+      }
+    } else {
+      window.dispatchEvent(new CustomEvent('taxflow:session-expired'));
+    }
+  }
+
+  if (res.status === 304) {
+    return { notModified: true };
+  }
+
+  let response: { success: boolean; message?: string; data?: ClientPortalAccess };
+  try {
+    response = await res.json() as { success: boolean; message?: string; data?: ClientPortalAccess };
+  } catch {
+    throw new Error(`The backend returned an invalid response (HTTP ${res.status}).`);
+  }
+
+  if (!res.ok || !response.success || !response.data) {
+    throw new Error(response.message || `Could not load client portal access (HTTP ${res.status}).`);
+  }
+
+  const headerEtag = res.headers.get('ETag');
+  const normalizedEtag = headerEtag
+    ? headerEtag.trim().replace(/^W\//i, '').replace(/^"|"$/g, '')
+    : (response.data.version || null);
+
+  return {
+    notModified: false,
+    data: {
+      ...response.data,
+      version: response.data.version || normalizedEtag || undefined,
+    },
+    etag: normalizedEtag,
+  };
+}
+
+export async function fetchClientPortalAccess(clientId: string): Promise<ClientPortalAccess> {
+  const result = await fetchClientPortalAccessConditional(clientId);
+  if (result.notModified) {
+    throw new Error('Could not load client portal access.');
+  }
+  return result.data;
 }
 
 export async function inviteClientToPortal(clientId: string): Promise<{ email: string; link: string; expiresAt: string | null; status: string }> {
@@ -713,10 +905,10 @@ export async function sendClientPortalLinkToTelegram(clientId: string): Promise<
 
 // ─── Client API ────────────────────────────────────────────────
 
-export async function fetchClients(): Promise<Client[]> {
+export async function fetchClients(options: { forceRefresh?: boolean } = {}): Promise<Client[]> {
   const request = () => authRequest<{ success: boolean; message?: string; data?: Client[] }>(
     `${API_BASE_URL}/clients`,
-    { headers: authHeaders() },
+    { headers: authHeaders(), cache: options.forceRefresh ? 'reload' : 'default' },
   );
   let response = await request();
   if (!response.success && /session is invalid or has expired/i.test(response.message || '')) {
@@ -1120,26 +1312,42 @@ export async function deleteCloudDocument(documentId: string): Promise<StorageCl
 
 // ─── Documents API ─────────────────────────────────────────────
 
-export async function fetchDocuments(clientId?: string): Promise<DocumentItem[]> {
+async function fetchListPages<T>(url: string, init: RequestInit, errorMessage: string): Promise<T[]> {
+  const items: T[] = [];
+  let offset = 0;
+  for (;;) {
+    const pageUrl = new URL(url);
+    pageUrl.searchParams.set('limit', '200');
+    pageUrl.searchParams.set('offset', String(offset));
+    const res = await fetch(pageUrl.toString(), init);
+    const json = await res.json();
+    if (!res.ok || json.success === false) throw new Error(json.message || `${errorMessage} (HTTP ${res.status}).`);
+    if (!Array.isArray(json.data)) throw new Error(errorMessage);
+    items.push(...json.data);
+    const nextOffset = json.pagination?.nextOffset;
+    // Older servers and demo responses return the complete list without pagination.
+    if (nextOffset == null) return items;
+    if (!Number.isSafeInteger(nextOffset) || nextOffset <= offset) throw new Error('Invalid list pagination.');
+    offset = nextOffset;
+  }
+}
+
+export async function fetchDocuments(clientId?: string, options: { forceRefresh?: boolean } = {}): Promise<DocumentItem[]> {
   try {
     const url = clientId ? `${API_BASE_URL}/documents?clientId=${clientId}` : `${API_BASE_URL}/documents`;
     const headers = authHeaders();
-    const res = await fetch(url, { headers });
-    const json = await res.json();
-    return json.data || [];
+    return await fetchListPages<DocumentItem>(url, { headers, cache: options.forceRefresh ? 'reload' : 'default' }, 'Could not load documents');
   } catch (err) {
+    if (options.forceRefresh) throw err;
     console.warn('Failed to fetch documents', err);
     return [];
   }
 }
 
-export async function fetchClientDocuments(clientId: string, signal?: AbortSignal): Promise<DocumentItem[]> {
-  const headers = authHeaders();
-  const res = await fetch(`${API_BASE_URL}/documents?clientId=${encodeURIComponent(clientId)}`, { headers, signal });
-  let json: any;
-  try { json = await res.json(); } catch { throw new Error(`The client document list returned an invalid response (HTTP ${res.status}).`); }
-  if (!res.ok || !json.success) throw new Error(json.message || `Could not load this client's files (HTTP ${res.status}).`);
-  return Array.isArray(json.data) ? json.data : [];
+export async function fetchClientDocuments(clientId: string, signal?: AbortSignal, options: { forceRefresh?: boolean } = {}): Promise<DocumentItem[]> {
+  return fetchListPages<DocumentItem>(`${API_BASE_URL}/documents?clientId=${encodeURIComponent(clientId)}`, {
+    headers: authHeaders(), signal, cache: options.forceRefresh ? 'reload' : 'default'
+  }, 'Could not load this client’s files');
 }
 
 export interface DocumentUploadResponse {
@@ -1186,6 +1394,7 @@ export async function uploadDocument(payload: {
   if (!res.ok || !json.success) {
     throw new Error(json.message || `The file could not be uploaded (HTTP ${res.status}).`);
   }
+
 
   return json;
 }
@@ -1337,6 +1546,53 @@ async function runBackendDocumentExtraction(
     );
   }
 
+  if (res.status === 202 && json.code === 'EXTRACTION_QUEUED') {
+    const jobId = json.data?.jobId;
+    if (typeof jobId !== 'string') throw new Error('The extraction queue returned an invalid job identifier.');
+    const deadline = Date.now() + 10 * 60 * 1000;
+    for (let attempt = 0; attempt < 64 && Date.now() < deadline; attempt += 1) {
+      const delay = Math.min(1500 * (2 ** Math.min(attempt, 3)), 10_000, deadline - Date.now());
+      await delayApiRetry(Math.max(0, delay), signal || new AbortController().signal);
+      if (Date.now() >= deadline) break;
+      let statusResponse: Response;
+      try {
+        statusResponse = await fetch(`${API_BASE_URL}/extraction/jobs/${encodeURIComponent(jobId)}`, {
+          headers: authHeaders(),
+          signal,
+        });
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') throw error;
+        if (error instanceof TypeError && !signal?.aborted) continue;
+        throw new Error('The extraction job status is unavailable. Refresh the extraction queue to check its progress.');
+      }
+      if ([429, 502, 503, 504].includes(statusResponse.status)) continue;
+      let statusJson: any;
+      try { statusJson = await statusResponse.json(); } catch {
+        throw new Error(`The extraction service returned an invalid job status (HTTP ${statusResponse.status}).`);
+      }
+      if (!statusResponse.ok || !statusJson.success) {
+        throw new ExtractionRequestError(statusJson.message || 'The extraction job status could not be loaded.', statusResponse.status);
+      }
+      const job = statusJson.data;
+      if (job.status === 'completed') {
+        if (!job.result?.extracted_data || typeof job.result.extracted_data !== 'object') {
+          throw new Error('Extraction completed, but the saved review fields could not be loaded. Refresh the document before retrying.');
+        }
+        return { success: true, source: 'supabase', message: 'Document extracted. Review all values before use.', data: job.result };
+      }
+      if (job.status === 'awaiting_password') {
+        throw new ExtractionRequestError(job.dead_letter_reason || 'This PDF is password-protected.', 409, 'AWAITING_PASSWORD');
+      }
+      if (job.status === 'cancelled') {
+        throw new ExtractionRequestError('Extraction was cancelled.', 409, 'EXTRACTION_CANCELLED');
+      }
+      if (['dead_letter', 'failed'].includes(job.status)) {
+        throw new ExtractionRequestError(job.dead_letter_reason || 'The extraction job did not complete.', 422, job.status.toUpperCase());
+      }
+    }
+    throw new ExtractionRequestError('Extraction is still running in the background. Refresh the queue to check its status.', 408, 'EXTRACTION_STILL_RUNNING');
+  }
+
   return json;
 }
 
@@ -1478,16 +1734,33 @@ async function extractionSessionRequest(url: string, method: string, body?: unkn
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
-    throw new Error('The durable extraction review service is unavailable. Your stored source files are unchanged.');
+    throw new ExtractionRequestError(
+      'The durable extraction review service is unavailable. Your stored source files are unchanged.',
+      0,
+      'NETWORK_UNAVAILABLE',
+      { retryable: true },
+    );
   }
   let result: any;
   try {
     result = await response.json();
   } catch {
-    throw new Error(`The extraction review service returned an invalid response (HTTP ${response.status}).`);
+    throw new ExtractionRequestError(
+      `The extraction review service returned an invalid response (HTTP ${response.status}).`,
+      response.status,
+      'INVALID_RESPONSE',
+      { retryable: response.status >= 500 },
+    );
   }
   if (!response.ok || !result.success) {
-    throw new Error(result.message || `The extraction review request failed (HTTP ${response.status}).`);
+    throw new ExtractionRequestError(
+      result.message || `The extraction review request failed (HTTP ${response.status}).`,
+      response.status,
+      typeof result.code === 'string' ? result.code : undefined,
+      {
+        retryable: typeof result.retryable === 'boolean' ? result.retryable : response.status >= 500,
+      },
+    );
   }
   return result.data;
 }
@@ -1533,6 +1806,24 @@ export async function cancelExtractionReviewSession(sessionId: string): Promise<
   await extractionSessionRequest(`/extraction/review-sessions/${encodeURIComponent(sessionId)}`, 'DELETE');
 }
 
+export async function cancelDocumentExtraction(documentId: string): Promise<{ status: string; cancelled: boolean }> {
+  const response = await fetchApiRequest(`${API_BASE_URL}/extraction/cancel`, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: JSON.stringify({ documentId }),
+  });
+  let result: any;
+  try {
+    result = await response.json();
+  } catch {
+    throw new Error(`The extraction service returned an invalid cancellation response (HTTP ${response.status}).`);
+  }
+  if (!response.ok || !result.success || typeof result.data?.cancelled !== 'boolean') {
+    throw new Error(result.message || `The extraction could not be cancelled (HTTP ${response.status}).`);
+  }
+  return result.data;
+}
+
 export interface ExtractionFieldAlias {
   id: string | null;
   aliasLabel: string;
@@ -1558,10 +1849,11 @@ export async function deleteExtractionFieldAlias(aliasId: string): Promise<void>
 
 // ─── WhatsApp API ──────────────────────────────────────────────
 
-export async function fetchWhatsAppMessages(): Promise<WhatsAppMessage[]> {
+export async function fetchWhatsAppMessages(options: { forceRefresh?: boolean } = {}): Promise<WhatsAppMessage[]> {
   try {
-    const res = await fetch(`${API_BASE_URL}/whatsapp/messages`, { headers: authHeaders() });
+    const res = await fetch(`${API_BASE_URL}/whatsapp/messages`, { headers: authHeaders(), cache: options.forceRefresh ? 'reload' : 'default' });
     const json = await res.json();
+    if (!res.ok || json.success === false) throw new Error(json.message || `Could not load WhatsApp messages (HTTP ${res.status}).`);
     if (!Array.isArray(json.data)) return [];
     return json.data.map((message: Record<string, unknown>) => ({
       id: String(message.id || ''),
@@ -1579,6 +1871,7 @@ export async function fetchWhatsAppMessages(): Promise<WhatsAppMessage[]> {
       status: String(message.status || 'received'),
     }));
   } catch (err) {
+    if (options.forceRefresh) throw err;
     console.warn('Failed to fetch WhatsApp messages', err);
     return [];
   }
@@ -1698,7 +1991,9 @@ export async function deleteTelegramMessage(
 
 export interface TelegramUnreadSummary {
   counts: Record<string, number>;
-  total: number;
+  total: number | null;
+  available?: boolean;
+  degraded?: boolean;
 }
 
 export interface TelegramPreview {
@@ -1712,7 +2007,12 @@ export interface TelegramPreview {
 export async function fetchTelegramUnread(): Promise<TelegramUnreadSummary> {
   const { response: res, json } = await fetchTelegramJson(`${API_BASE_URL}/telegram/unread`, { headers: authHeaders() }, 10000, 'Telegram unread summary');
   if (!res.ok || !json.success) throw new Error(json.message || `Unable to load Telegram unread counts (HTTP ${res.status}).`);
-  return { counts: json.counts || {}, total: Number(json.total) || 0 };
+  return {
+    counts: json.counts && typeof json.counts === 'object' ? json.counts : {},
+    total: typeof json.total === 'number' ? json.total : null,
+    available: json.available !== false,
+    degraded: Boolean(json.degraded),
+  };
 }
 
 export async function fetchTelegramPreviews(): Promise<Record<string, TelegramPreview>> {
@@ -1728,12 +2028,13 @@ export async function markTelegramClientRead(clientId: string): Promise<void> {
 
 // ─── Compliance API ────────────────────────────────────────────
 
-export async function fetchComplianceTasks(): Promise<ComplianceTask[]> {
+export async function fetchComplianceTasks(options: { forceRefresh?: boolean } = {}): Promise<ComplianceTask[]> {
   try {
-    const res = await fetch(`${API_BASE_URL}/deadlines`, { headers: authHeaders() });
-    const json = await res.json();
-    return json.data || [];
+    return await fetchListPages<ComplianceTask>(`${API_BASE_URL}/deadlines`, {
+      headers: authHeaders(), cache: options.forceRefresh ? 'reload' : 'default'
+    }, 'Could not load deadlines');
   } catch (err) {
+    if (options.forceRefresh) throw err;
     console.warn('Failed to fetch compliance tasks', err);
     return [];
   }

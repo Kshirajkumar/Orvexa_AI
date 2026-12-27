@@ -1,11 +1,15 @@
 import io
+import sys
+from types import SimpleNamespace
 import zipfile
 from PIL import Image
+import pytest
 
 from extraction_worker.extractors.docx_txt import extract_docx_records, extract_txt_records
 from extraction_worker.extractors.paddle_ocr import (
     extract_paddle_pages,
     parse_paddle_ocr_output,
+    render_pdf_pages,
 )
 
 
@@ -13,6 +17,53 @@ def _png_bytes(width: int, height: int) -> bytes:
     buf = io.BytesIO()
     Image.new("RGB", (width, height), color=(255, 255, 255)).save(buf, format="PNG")
     return buf.getvalue()
+
+
+def test_render_pdf_pages_is_lazy_and_releases_each_page(monkeypatch):
+    events = []
+
+    class FakeBitmap:
+        def to_pil(self):
+            return Image.new('RGB', (800, 900), color='white')
+
+        def close(self):
+            events.append('bitmap_closed')
+
+    class FakePage:
+        def __init__(self, number):
+            self.number = number
+
+        def render(self, scale):
+            events.append(f'render_{self.number}_{scale}')
+            return FakeBitmap()
+
+        def close(self):
+            events.append(f'page_{self.number}_closed')
+
+    class FakePdf:
+        def __init__(self, *_args, **_kwargs):
+            events.append('pdf_opened')
+
+        def __iter__(self):
+            return iter([FakePage(1), FakePage(2)])
+
+        def close(self):
+            events.append('pdf_closed')
+
+    monkeypatch.setitem(sys.modules, 'pypdfium2', SimpleNamespace(PdfDocument=FakePdf))
+    pages = render_pdf_pages(b'%PDF-fake')
+    assert events == []
+
+    first = next(pages)
+    assert first[0] == 1 and first[2:] == (800, 900)
+    assert 'render_2_2.5' not in events
+    assert 'page_1_closed' in events and 'bitmap_closed' in events
+
+    second = next(pages)
+    assert second[0] == 2
+    with pytest.raises(StopIteration):
+        next(pages)
+    assert events[-1] == 'pdf_closed'
 
 
 def test_parse_paddle_ocr_output_normalizes_polygon_boxes():

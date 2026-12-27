@@ -8,7 +8,8 @@ import {
 import { vnow, ago } from '../lib/format';
 import { currentCalendarPeriod } from '../lib/assessmentYear';
 import { nextTaskFor, pendingBill, missing } from '../lib/domain';
-import { apiGetMe, fetchClients, fetchDocuments, fetchWhatsAppMessages, fetchComplianceTasks, type AuthUser } from '../lib/api';
+import { apiGetMe, clearApiReadCache, fetchClients, fetchDocuments, fetchWhatsAppMessages, fetchComplianceTasks, type AuthUser } from '../lib/api';
+import { clearClientPortalAccessCache, invalidateClientPortalAccessCache } from '../lib/clientPortalCache';
 
 export interface Settings {
   autoExtract: boolean;
@@ -221,6 +222,9 @@ function reducer(state: AppState, action: Action): AppState {
       try {
         localStorage.setItem('taxflow_session', JSON.stringify({ user: action.user, token: action.token, refreshToken: action.refreshToken }));
       } catch (e) { }
+      if (state.currentUser?.id && state.currentUser.id !== action.user.id) {
+        clearClientPortalAccessCache(state.currentUser.id);
+      }
       return {
         ...state,
         currentUser: action.user,
@@ -240,6 +244,7 @@ function reducer(state: AppState, action: Action): AppState {
     case 'SESSION_ACTIVE':
       return { ...state, sessionStatus: 'active' };
     case 'SESSION_INVALID':
+      clearApiReadCache();
       return { ...state, sessionStatus: 'expired' };
     case 'COMPLETE_ONBOARDING': {
       if (!state.currentUser) return state;
@@ -268,6 +273,7 @@ function reducer(state: AppState, action: Action): AppState {
       delete threads[action.id];
       const clients = state.clients.filter(client => client.id !== action.id);
       saveClients(state.currentUser?.id, clients);
+      invalidateClientPortalAccessCache(state.currentUser?.id, action.id, { remove: true });
       return {
         ...state,
         clients,
@@ -281,10 +287,12 @@ function reducer(state: AppState, action: Action): AppState {
       };
     }
     case 'LOGOUT': {
+      clearApiReadCache();
       try {
         localStorage.removeItem('taxflow_session');
         if (state.currentUser) localStorage.removeItem(clientCacheKey(state.currentUser.id));
       } catch (e) { }
+      if (state.currentUser) clearClientPortalAccessCache(state.currentUser.id);
       return {
         ...state,
         currentUser: null,
@@ -434,6 +442,7 @@ function reducer(state: AppState, action: Action): AppState {
       return { ...state, clients };
     }
     case 'API_DATA_LOADED': {
+      if (action.payload.userId && state.currentUser?.id !== action.payload.userId) return state;
       const { apiClients, apiDocs, apiMsgs, apiTasks } = action.payload;
 
       const mappedClients = Array.isArray(apiClients) ? mapApiClients(apiClients) : state.clients;

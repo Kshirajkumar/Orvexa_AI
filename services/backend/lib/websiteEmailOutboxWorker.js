@@ -1,4 +1,5 @@
 const { supabase, isConnected } = require('../db/supabase');
+const { isRetryableWorkerError, withWorkerClaimSlot } = require('./workerLoadControl');
 const {
   escapeHtml,
   getResendConfigurationIssue,
@@ -7,13 +8,31 @@ const {
 } = require('./resend');
 const { decryptVerificationUrl } = require('./websiteEmailVerification');
 
-const POLL_INTERVAL_MS = 30_000;
-const MAX_IDLE_POLL_INTERVAL_MS = 120_000;
 const CLAIM_LIMIT = 10;
-let pollTimer = null;
 let polling = false;
-let running = false;
-let currentDelayMs = POLL_INTERVAL_MS;
+let lastPollFailed = false;
+let lastPollRetryable = true;
+let cleanupFailed = false;
+let cleanupRetryable = true;
+
+async function cleanupExpiredWebsiteVerifications(database = supabase) {
+  cleanupFailed = false;
+  cleanupRetryable = true;
+  if (!database) return 0;
+  try {
+    const { data, error } = await withWorkerClaimSlot(
+      () => database.rpc('cleanup_expired_website_email_verifications'),
+      'cleanup_expired_website_email_verifications'
+    );
+    if (error) throw error;
+    return Number(data) || 0;
+  } catch (error) {
+    cleanupFailed = true;
+    cleanupRetryable = isRetryableWorkerError(error);
+    console.error('[Website Email] Could not clean up expired verifications:', error.message);
+    return 0;
+  }
+}
 
 function renderEmailTemplate(template, variables = {}, html = false) {
   if (typeof template !== 'string') throw new Error('Email template content is missing.');
@@ -98,8 +117,6 @@ async function processWebsiteEmailOutboxBatch({
   senderConfigurationIssue = getResendConfigurationIssue
 } = {}) {
   if (!database) return { processed: 0, skipped: 'database_unavailable' };
-  const { error: cleanupError } = await database.rpc('cleanup_expired_website_email_verifications');
-  if (cleanupError) throw new Error(`Could not clean up expired email verifications: ${cleanupError.message}`);
   if (!resendConfigured()) return { processed: 0, skipped: 'resend_not_configured' };
 
   const senderIssue = senderConfigurationIssue();
@@ -108,9 +125,9 @@ async function processWebsiteEmailOutboxBatch({
     return { processed: 0, skipped: 'sender_not_configured' };
   }
 
-  const { data: jobs, error } = await database.rpc('claim_website_email_outbox', {
+  const { data: jobs, error } = await withWorkerClaimSlot(() => database.rpc('claim_website_email_outbox', {
     p_limit: CLAIM_LIMIT
-  });
+  }), 'claim_website_email_outbox');
   if (error) throw new Error(`Could not claim website email outbox jobs: ${error.message}`);
 
   let processed = 0;
@@ -124,10 +141,14 @@ async function processWebsiteEmailOutboxBatch({
 async function pollWebsiteEmailOutbox() {
   if (!isConnected || !supabase || polling) return 0;
   polling = true;
+  lastPollFailed = false;
+  lastPollRetryable = true;
   try {
     const result = await processWebsiteEmailOutboxBatch();
     return result?.processed || 0;
   } catch (error) {
+    lastPollFailed = true;
+    lastPollRetryable = isRetryableWorkerError(error);
     console.error('[Website Email] Could not process outbox jobs:', error.message);
     return 0;
   } finally {
@@ -135,39 +156,14 @@ async function pollWebsiteEmailOutbox() {
   }
 }
 
-function scheduleNextOutboxPoll() {
-  if (!running) return;
-  pollTimer = setTimeout(async () => {
-    const processed = await pollWebsiteEmailOutbox();
-    currentDelayMs = processed > 0
-      ? POLL_INTERVAL_MS
-      : Math.min(currentDelayMs * 2, MAX_IDLE_POLL_INTERVAL_MS);
-    scheduleNextOutboxPoll();
-  }, currentDelayMs);
-  pollTimer.unref?.();
-}
-
-function startWebsiteEmailOutboxWorker() {
-  if (running || pollTimer || !isConnected || !supabase) return;
-  running = true;
-  currentDelayMs = POLL_INTERVAL_MS;
-  void pollWebsiteEmailOutbox().then((processed) => {
-    currentDelayMs = processed > 0 ? POLL_INTERVAL_MS : POLL_INTERVAL_MS * 2;
-    scheduleNextOutboxPoll();
-  });
-  console.log('[Website Email] Transactional email outbox worker started (adaptive 30s-120s polling).');
-}
-
-function stopWebsiteEmailOutboxWorker() {
-  running = false;
-  if (pollTimer) clearTimeout(pollTimer);
-  pollTimer = null;
-}
-
 module.exports = {
+  pollWebsiteEmailOutbox,
+  cleanupExpiredWebsiteVerifications,
+  didCleanupFail: () => cleanupFailed,
+  canRetryCleanup: () => cleanupRetryable,
+  didLastPollFail: () => lastPollFailed,
+  canRetryLastPoll: () => lastPollRetryable,
   processWebsiteEmailJob,
   processWebsiteEmailOutboxBatch,
   renderEmailTemplate,
-  startWebsiteEmailOutboxWorker,
-  stopWebsiteEmailOutboxWorker
 };
